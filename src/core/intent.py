@@ -53,6 +53,10 @@ class IntentSpec:
                   tipo "aborta" que deben funcionar sin importar el estado de
                   la conversación. Usar con moderación: cada intención global
                   se evalúa en cada turno, incluso con pending activo.
+    atomic      — si True, el texto que coincide con esta intención NUNCA se
+                  divide en comandos compuestos ("abre X y pon Y"). Para
+                  meta-comandos que envuelven otros comandos con su propia " y "
+                  ("crea una macro que abra spotify y suba el volumen").
     """
     name: str
     matcher: Matcher
@@ -64,6 +68,7 @@ class IntentSpec:
     examples: tuple[str, ...] = ()
     skill: str = ""
     global_override: bool = False
+    atomic: bool = False
 
 
 @dataclass

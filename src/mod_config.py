@@ -15,10 +15,18 @@ _DEFAULTS: dict = {
     "notas_dir": os.path.join(
         os.path.expanduser("~"), "Documents", "Notas"
     ),
+    # Carpeta donde viven tus proyectos ("abre proyecto X"). Más carpetas:
+    # "proyectos_dirs": ["D:/Trabajo", ...]
+    "proyectos_dir": os.path.join(
+        os.path.expanduser("~"), "Documents", "Proyectos"
+    ),
 
     # TTS
     "tts_rate": 175,          # palabras por minuto
     "tts_mode": "normal",     # "normal" (personalidad completa) | "minimal" (respuestas cortas)
+    "tts_motor": "edge",      # "edge" (online) | "piper" (offline, sin internet)
+    "tts_voz_edge": "es-MX-DaliaNeural",   # ver mod_voz.VOCES
+    "tts_voz_piper": "es_MX-claude-high",   # archivo en assets/voices/
 
     # Detección de aplausos
     "clap_threshold_multiplier": 3.0,   # noise_floor * este valor
@@ -26,6 +34,7 @@ _DEFAULTS: dict = {
     "sequence_gap": 0.90,               # silencio para cerrar secuencia
 
     # Comportamiento
+    "briefing_automatico": False,       # True: hora/clima/pendientes al arrancar (1 vez/día)
     "idioma_reconocimiento": "es-MX",
     "pendientes_limite": 5,             # máximo de pendientes que lee Lia
     "pomodoro_minutos": 25,             # duración por defecto del pomodoro
@@ -38,8 +47,8 @@ class ConfigManager:
     Lee/escribe lia_config.json. Si no existe, lo crea con valores por defecto.
     """
 
-    def __init__(self, root_dir: str):
-        _data_dir = os.path.join(root_dir, "data")
+    def __init__(self, root_dir: str, data_dir: str | None = None):
+        _data_dir = data_dir or os.path.join(root_dir, "data")
         os.makedirs(_data_dir, exist_ok=True)
         self._config_path = os.path.join(_data_dir, "lia_config.json")
         self._config      = dict(_DEFAULTS)

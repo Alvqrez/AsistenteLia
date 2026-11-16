@@ -105,7 +105,7 @@ class SystemSkill(Skill):
             # contains_word_any: con subcadenas, "tarea estudiar X" contiene
             # "a estudiar" y activaba el modo estudio. Límite de palabra lo evita.
             IntentSpec(name="system.modo_codigo", priority=180,
-                       matcher=without(contains_word_any(_SINONIMOS_VSCODE), ("abre", "cierra", "cerrar")),
+                       matcher=without(contains_word_any(_SINONIMOS_VSCODE), ("abre", "cierra", "cerrar", "proyecto")),
                        handler=_modo_codigo,
                        description="Modo programación: VS Code, GitHub y Spotify",
                        aliases=("a programar", "modo código"),
@@ -134,7 +134,9 @@ class SystemSkill(Skill):
                        aliases=("sistema", "cómo está la pc"),
                        examples=("sistema", "cómo está la pc", "cpu")),
             IntentSpec(name="system.disco", priority=500,
-                       matcher=contains_any(_SINONIMOS_DISCO), handler=_disco,
+                       # Límite de palabra: con subcadenas, "discord" contenía
+                       # "disco" y "Lia, discord" mostraba el espacio en disco.
+                       matcher=contains_word_any(_SINONIMOS_DISCO), handler=_disco,
                        description="Espacio libre en disco",
                        aliases=("disco", "cuánto espacio libre"),
                        examples=("disco", "cuánto espacio libre")),

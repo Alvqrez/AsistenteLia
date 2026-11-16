@@ -71,8 +71,15 @@ def _vscode_en(ctx, m):
     for kw in ("abre vscode en ", "abrir vscode en ", "code en "):
         if kw in cmd_l:
             carpeta = cmd_l.split(kw, 1)[-1].strip()
+            for prefijo in ("el proyecto ", "mi proyecto ", "proyecto ", "la carpeta "):
+                if carpeta.startswith(prefijo):
+                    carpeta = carpeta[len(prefijo):]
             ruta = ctx.sistema._resolver_carpeta_destino(carpeta)
-            ctx.dev.abrir_vscode(ruta)
+            if ruta:
+                ctx.dev.abrir_vscode(ruta)
+            else:
+                # No es una carpeta conocida → ¿es uno de tus proyectos?
+                ctx.contexto.abrir_proyecto(carpeta, en_vscode=True)
             return
     ctx.dev.abrir_vscode()
 

@@ -10,9 +10,11 @@ Porta los parsers `_cmd_crear_archivo`, `_cmd_crear_carpeta`,
 from __future__ import annotations
 
 import logging
+import os
+import re
 
 from core.intent import IntentSpec
-from core.matchers import contains_any
+from core.matchers import contains_any, without
 from core.skill import Skill
 
 logger = logging.getLogger("lia.skill.files")
@@ -156,6 +158,91 @@ def _buscar(ctx, match):
     ctx.internet.buscar_google(resto)
 
 
+# ── Buscar / abrir archivos en la computadora ─────────────────────────────────
+# "busca mi curp en mi computadora", "busca curp en el buscador de windows",
+# "dónde está mi curp", "busca el archivo del reporte" → búsqueda de Windows.
+_LUGAR_PC = (r"(?:(?:mi|la|el|esta|este)\s+)?(?:computadora|compu|pc|equipo|laptop|"
+             r"m[aá]quina|ordenador|disco)"
+             r"|mis\s+archivos|(?:el\s+)?buscador\s+de\s+windows|windows")
+_RE_BUSCAR_PC = re.compile(
+    r"^(?:busca|buscar|encuentra|localiza)\s+(?P<q>.+?)\s+(?:en|dentro\s+de)\s+"
+    rf"(?:{_LUGAR_PC})$"
+    r"|^(?:busca|buscar|encuentra|localiza)\s+(?:el|mi|los|mis)\s+"
+    r"(?:archivos?|documentos?)\s+(?:de\s+(?:la\s+|el\s+|mi\s+)?|del\s+|llamad[oa]s?\s+)?(?P<q2>.+)$"
+    r"|^d[oó]nde\s+(?:est[aá]n?|tengo|guard[eé]|qued[oó])\s+(?P<q3>.+)$"
+)
+# "abre el archivo X", "abre mi documento de X", "abre el pdf del reporte"
+_RE_ABRIR_ARCHIVO = re.compile(
+    r"^(?:abre|abrir)\s+(?:el|mi|la|los|mis|un|una)\s+"
+    r"(?:archivo|documento|pdf|foto|imagen|excel|word|presentaci[oó]n)s?\s+"
+    r"(?:de\s+(?:la\s+|el\s+|mi\s+)?|del\s+|llamad[oa]\s+|que\s+se\s+llama\s+)?(?P<q>.+)$"
+)
+
+
+def _match_buscar_pc(cmd: str):
+    m = _RE_BUSCAR_PC.match(cmd)
+    if not m:
+        return None
+    q = m.group("q") or m.group("q2") or m.group("q3") or ""
+    return {"q": q.strip()} if q.strip() else None
+
+
+def _match_abrir_archivo(cmd: str):
+    m = _RE_ABRIR_ARCHIVO.match(cmd)
+    return {"q": m.group("q").strip()} if m else None
+
+
+def _carpetas_proyectos(ctx) -> list[str]:
+    from services.proyectos import ProjectLocator
+    return ProjectLocator(ctx.config).carpetas_raiz()
+
+
+def buscar_en_pc(ctx, consulta: str) -> None:
+    """Abre la búsqueda de Windows (Explorador) con `consulta`."""
+    from services import launcher
+    from services.file_search import limpiar_consulta
+    termino = limpiar_consulta(consulta) or consulta
+    if launcher.buscar_en_windows(termino):
+        ctx.say(f"Buscando {termino} en tu computadora.")
+        ctx.registrar_actividad(f"Buscó en la PC: {termino}")
+    else:
+        ctx.say("No pude abrir la búsqueda de Windows.")
+
+
+def abrir_archivo_por_nombre(ctx, consulta: str, avisar_si_no: bool = True) -> bool:
+    """
+    Busca un archivo por nombre en tus carpetas y lo abre. Un resultado → lo
+    abre; varios → te muestra la búsqueda de Windows; ninguno → False.
+    """
+    from services import launcher
+    from services.file_search import buscar_archivos, limpiar_consulta, lugar_hablado
+    termino = limpiar_consulta(consulta) or consulta
+    encontrados = buscar_archivos(termino, excluir=_carpetas_proyectos(ctx))
+    if len(encontrados) == 1:
+        ruta = encontrados[0]
+        if launcher.abrir_en_explorador(ruta):
+            ctx.say(f"Abriendo {os.path.basename(ruta)}, de {lugar_hablado(ruta)}.")
+            ctx.registrar_actividad(f"Abrió archivo: {ruta}")
+            return True
+    if len(encontrados) > 1:
+        launcher.buscar_en_windows(termino)
+        ctx.say(f"Encontré {len(encontrados)} archivos con {termino}. Te los muestro.")
+        return True
+    if avisar_si_no:
+        ctx.say(f"No encontré ningún archivo con {termino}. Te abro la búsqueda de Windows.")
+        launcher.buscar_en_windows(termino)
+        return True
+    return False
+
+
+def _buscar_pc(ctx, m):
+    buscar_en_pc(ctx, m.slot("q", ""))
+
+
+def _abrir_archivo(ctx, m):
+    abrir_archivo_por_nombre(ctx, m.slot("q", ""))
+
+
 class FilesSkill(Skill):
     name = "files"
     category = "archivos"
@@ -191,10 +278,32 @@ class FilesSkill(Skill):
                 aliases=("abre documentos", "abre carpeta proyectos"),
                 examples=("abre documentos", "abre carpeta proyectos"),
             ),
+            # 236/245: antes de files.abrir_carpeta (240), files.buscar (250) y
+            # apps.abrir (270). Anclados al texto completo → precedencia segura.
+            IntentSpec(
+                name="files.abrir_archivo", priority=236,
+                matcher=_match_abrir_archivo,
+                handler=_abrir_archivo,
+                description="Busca un archivo por nombre en tus carpetas y lo abre",
+                aliases=("abre el archivo del reporte",),
+                examples=("abre el archivo del reporte", "abre mi documento de la curp"),
+            ),
+            IntentSpec(
+                name="files.buscar_pc", priority=245,
+                matcher=_match_buscar_pc,
+                handler=_buscar_pc,
+                description="Busca un archivo en tu computadora con el buscador de Windows",
+                aliases=("busca mi curp en mi computadora",),
+                examples=("busca mi curp en mi computadora", "dónde está mi curp",
+                          "busca el archivo del reporte"),
+            ),
             IntentSpec(
                 name="files.buscar", priority=250,
-                matcher=contains_any(("busca ", "buscar ", "encuentra ",
-                                      "buscar información ", "busca información ")),
+                # "busca X en youtube" se cede a internet.youtube (420).
+                matcher=without(
+                    contains_any(("busca ", "buscar ", "encuentra ",
+                                  "buscar información ", "busca información ")),
+                    ("en youtube",)),
                 handler=_buscar,
                 description="Busca en Google o dentro de una carpeta local",
                 aliases=("busca gatos en internet",),

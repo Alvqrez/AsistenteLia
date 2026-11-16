@@ -120,58 +120,89 @@ class ContextoConversacional:
         self.ultimos_procesos_abiertos.clear()
         self.ultimas_urls_abiertas.clear()
 
-    def establecer_proyecto(self, nombre: str, ruta: Optional[str] = None):
-        if ruta is None:
-            ruta = self._buscar_carpeta_proyecto(nombre)
+    # ── Proyectos ─────────────────────────────────────────────────────────
+    # La búsqueda vive en services/proyectos.py (ProjectLocator): carpeta de
+    # proyectos configurable ("proyectos_dir") + coincidencia por nombre HABLADO.
+    def _localizador(self):
+        from services.proyectos import ProjectLocator
+        return ProjectLocator(getattr(self.lia, "config", None))
 
-        if ruta:
-            self.proyecto_activo = {"nombre": nombre, "ruta": ruta}
-            self.lia.hablar(f"Proyecto activo: {nombre}.")
-            logger.info("Proyecto activo: %s en %s", nombre, ruta)
+    def _elegir_proyecto(self, nombre: str, al_elegir) -> None:
+        """
+        Resuelve `nombre` a una carpeta de proyecto y llama al_elegir(ruta, nombre_hablado).
+        Si hay varios parecidos pregunta cuál; si no hay ninguno, sugiere.
+        """
+        from services.proyectos import nombre_hablado
+        res = self._localizador().resolver(nombre)
+        if res.ruta:
+            al_elegir(res.ruta, res.nombre)
+            return
+        nombres = [nombre_hablado(os.path.basename(r)) for r in res.candidatos]
+        if res.ambiguo:
+            opciones = ", ".join(nombres[:-1]) + f" o {nombres[-1]}"
+            subconjunto = res.candidatos
+
+            def _responder(r: str) -> None:
+                from services.proyectos import ProjectLocator
+                elegido = max(subconjunto,
+                              key=lambda c: ProjectLocator.puntuar(r, os.path.basename(c)))
+                al_elegir(elegido, nombre_hablado(os.path.basename(elegido)))
+
+            self.lia.ask(f"Tengo varios: {opciones}. ¿Cuál?", _responder)
+            return
+        if nombres:
+            self.lia.hablar(f"No encontré el proyecto {nombre}. ¿Quizá {' o '.join(nombres)}?")
         else:
-            self.proyecto_activo = {"nombre": nombre, "ruta": None}
-            self.lia.hablar(f"Recordé que estás trabajando en {nombre}, aunque no encontré la carpeta.")
+            self.lia.hablar(f"No encontré el proyecto {nombre} en tu carpeta de proyectos.")
+
+    def _activar(self, ruta: str, nombre: str) -> None:
+        self.proyecto_activo = {"nombre": nombre, "ruta": ruta}
+        logger.info("Proyecto activo: %s en %s", nombre, ruta)
+
+    def establecer_proyecto(self, nombre: str, ruta: Optional[str] = None):
+        """Cambia el proyecto activo SIN abrir nada ("cambia proyecto activo a X")."""
+        if ruta is not None:
+            self._activar(ruta, nombre)
+            self.lia.hablar(f"Proyecto activo: {nombre}.")
+            return
+
+        def _hecho(r, n):
+            self._activar(r, n)
+            self.lia.hablar(f"Proyecto activo: {n}.")
+
+        self._elegir_proyecto(nombre, _hecho)
 
     def _buscar_carpeta_proyecto(self, nombre: str) -> Optional[str]:
-        carpetas_raiz = [
-            os.path.expanduser("~/Documents"),
-            os.path.expanduser("~/Desktop"),
-            os.path.expanduser("~/Downloads"),
-            os.path.expandvars("%USERPROFILE%/source"),
-            os.path.expandvars("%USERPROFILE%/repos"),
-            os.path.expandvars("%USERPROFILE%/projects"),
-            os.path.expandvars("%USERPROFILE%/dev"),
-            "C:/dev",
-            "C:/repos",
-        ]
-        nombre_lower = nombre.lower()
-        for raiz in carpetas_raiz:
-            if not os.path.exists(raiz):
-                continue
-            try:
-                for entrada in os.scandir(raiz):
-                    if entrada.is_dir() and nombre_lower in entrada.name.lower():
-                        return entrada.path
-            except PermissionError:
-                continue
-        return None
+        """Compat: ruta del proyecto si la coincidencia es única, si no None."""
+        return self._localizador().resolver(nombre).ruta
 
-    def abrir_proyecto(self, nombre: str):
-        self.establecer_proyecto(nombre)
-        if self.proyecto_activo and self.proyecto_activo.get("ruta"):
-            ruta = self.proyecto_activo["ruta"]
-            try:
-                subprocess.Popen(["code", ruta])
-                self.lia.hablar(f"Abriendo proyecto {nombre} en VS Code.")
-            except Exception:
-                try:
-                    os.startfile(ruta)
-                    self.lia.hablar(f"Abriendo carpeta de {nombre}.")
-                except Exception as ex:
-                    logger.error("No se pudo abrir el proyecto: %s", ex)
-                    self.lia.hablar("No pude abrir la carpeta del proyecto.")
-        else:
-            self.lia.hablar(f"No encontré la carpeta del proyecto {nombre}.")
+    def abrir_proyecto(self, nombre: str, en_vscode: bool = False):
+        """
+        Abre un proyecto de tu carpeta de proyectos y lo deja como activo.
+        Por defecto en el Explorador; con en_vscode=True, en VS Code.
+        """
+        from services import launcher
+
+        def _abrir(ruta: str, n: str) -> None:
+            self._activar(ruta, n)
+            if en_vscode:
+                if launcher.abrir_en_vscode(ruta):
+                    self.lia.hablar(f"Abriendo {n} en VS Code.")
+                    self.lia.registrar_actividad(f"Abrió proyecto en VS Code: {n}")
+                    return
+                self.lia.hablar("No encontré VS Code instalado; te abro la carpeta.")
+            if launcher.abrir_en_explorador(ruta):
+                if not en_vscode:
+                    self.lia.hablar(f"Abriendo el proyecto {n}.")
+                self.lia.registrar_actividad(f"Abrió proyecto: {n}")
+            else:
+                self.lia.hablar("No pude abrir la carpeta del proyecto.")
+
+        self._elegir_proyecto(nombre, _abrir)
+
+    def nombres_proyectos(self) -> list[str]:
+        from services.proyectos import nombre_hablado
+        return [nombre_hablado(os.path.basename(r)) for r in self._localizador().listar()]
 
     def ejecutar_ultimo(self):
         if self.proyecto_activo and self.proyecto_activo.get("ruta"):
@@ -237,18 +268,9 @@ class ContextoConversacional:
 
     def cerrar_ultimo(self):
         if self.ultimo_proceso:
-            nombre = self.ultimo_proceso
-            proc_exe = nombre if nombre.endswith(".exe") else nombre + ".exe"
-            try:
-                subprocess.run(
-                    ["taskkill", "/f", "/im", proc_exe],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-                self.lia.hablar(f"Cerré {nombre}.")
-                logger.info("Cerrado proceso: %s", proc_exe)
-            except Exception as ex:
-                logger.error("Error al cerrar %s: %s", proc_exe, ex)
-                self.lia.hablar(f"No pude cerrar {nombre}.")
+            # cerrar_app conoce el proceso real (CLOSE_MAP: "vscode" → Code.exe);
+            # antes se mataba "<nombre>.exe" a ciegas y VS Code nunca se cerraba.
+            self.lia.sistema.cerrar_app(self.ultimo_proceso)
         else:
             self.lia.hablar("No sé qué cerrar.")
 

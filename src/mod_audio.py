@@ -12,20 +12,18 @@ de voz, teclado y ruido ambiente medidos en el entorno real del usuario.
 import json
 import logging
 import os
-import sys
 import threading
 import time
 from collections import deque
 
 import numpy as np
 import sounddevice as sd
+from paths import DATA_DIR
 
 logger = logging.getLogger("lia.audio")
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
-_SRC_DIR      = os.path.dirname(os.path.abspath(__file__))
-_ROOT_DIR     = os.path.dirname(_SRC_DIR)
-_DATA_DIR     = os.path.join(_ROOT_DIR, "data")
+_DATA_DIR     = DATA_DIR  # ver paths.py (LIA_DATA_DIR)
 PROFILE_PATH  = os.path.join(_DATA_DIR, "lia_audio_profile.json")
 
 # Auto-detectar configuración del micrófono por defecto

@@ -64,13 +64,13 @@ DRY), memoria fragmentada, recordatorios efímeros, GUI acoplada a internals.
    │ services/                       │  mod_* (capa de implementación │
    │  memory_store  (corto/largo)    │  REUTILIZADA, sin reescribir): │
    │  scheduler     (persistente)    │  mod_sistema, mod_dev, ...     │
-   │  ai/  (AIProvider, Null+stubs)  │  mod_voz, mod_audio, ...       │
-   │  vision/ (OCR scaffold)         │                                │
-   │  desktop/ (ventanas scaffold)   │                                │
+   │  desktop/ (ventanas)            │  mod_voz, mod_audio, ...       │
+   │  stt_google, launcher, ...      │                                │
    └────────────────────────────────────────────────────────────────┘
 
-   GUI (mod_gui + web/) ──► se suscribe al EventBus (SPEAK/ACTIVITY/STATUS)
-                            y envía comandos vía kernel.handle_text()
+   tray.py (pystray) ──► se suscribe al EventBus (STATUS) para el icono
+   webhook_server    ──► envía comandos por texto vía kernel.handle_text()
+   (La GUI PySide6 + React se eliminó en 2026-11 por decisión del usuario.)
 ```
 
 ### Novedades v5.1 (Command Registry)
@@ -143,12 +143,10 @@ prioridades explícitas y documentadas (p. ej. `vida.resumen`=680 gana a
 | Fase | Capacidad | Punto de extensión |
 |------|-----------|--------------------|
 | 5 | Motor de intenciones | `core/intent.py` + `core/matchers.py`; `IntentSpec.examples` ya alimenta NLU futura |
-| 6 | IA (ChatGPT/Claude/Gemini/local) | `services/ai/` — implementar un proveedor + inyectarlo; opcional `IntentResolver` en el router |
+| 6 | IA (descartada por ahora: Lia es 100% offline/código) | Si algún día se quiere: implementar un `IntentResolver` (protocolo en `core/router.py`) e inyectarlo en el router. El andamiaje `services/ai/` se borró en 2026-11 sin haberse usado |
 | 4 | Memoria avanzada | `services/memory_store.py` + `services/embeddings.py` — `recall()` ya es **semántico** (cosine sobre embeddings; offline por defecto) |
 | 8 | Control de sistema/multimedia | `services/desktop/` — implementar `DesktopService` |
-| 9 | Visión / OCR | `services/vision/` — implementar `VisionService` |
 | 10 | Productividad dev | `skills/dev.py` — añadir intenciones (PRs, auditorías, Claude Code) |
-| 11 | Dashboard | **Único** (React), datos reales vía `getDashboardData`; GUI escucha EventBus para logs/estado |
 
 ---
 
@@ -176,11 +174,10 @@ prioridades explícitas y documentadas (p. ej. `vida.resumen`=680 gana a
    pendiente; `abre vscode en`/`abre maps` ya funcionan.
 3. **Acciones destructivas por voz** (apagar, cerrar todo) ahora piden
    confirmación: cambia ligeramente la UX, pero evita apagados por falso positivo.
-4. **Dashboard duplicado:** resuelto. La GUI React es ahora el único dashboard,
-   alimentado con datos reales (`services/dashboard_data.py` + bridge
-   `getDashboardData`). El popup tkinter (`mod_dashboard.py`) queda **deprecado**
-   y solo existe para el fallback de `Lia.py`; eliminar tras validar v5.0.
-   El comando "dashboard"/"panel" trae al frente la ventana React (señal Qt).
+4. **Dashboard / GUI:** eliminados (2026-11). Lia corre sin ventana; el icono
+   de la bandeja (`src/tray.py`) da Pausar / Silenciar / Iniciar con Windows /
+   Salir. `mod_gui.py`, `web_bridge.py`, `services/dashboard_data.py` y `web/`
+   se borraron (recuperables en git).
 5. **Memoria semántica:** `MemoryStore.recall()` usa embeddings (cosine). Por
    defecto un `HashingEmbedder` offline (numpy, sin descargas) que capta
    similitud léxica/morfológica; opcionalmente `sentence-transformers` real si
@@ -207,3 +204,26 @@ prioridades explícitas y documentadas (p. ej. `vida.resumen`=680 gana a
 Ya completado: dashboard consolidado, memoria semántica, CommandRegistry con
 validación, plugins auto-descubiertos, help dinámico y retiro definitivo del
 god-object.
+
+---
+
+## Pase 2026-11 — voz, sin GUI, comandos dobles
+
+- **Voz (`mod_voz.py`)**: cadena Edge (default `es-MX-DaliaNeural`; Emma Multilingual se descartó por acento inglés)
+  → Piper offline (`assets/voices/es_MX-claude-high.onnx`) → SAPI5. Streaming:
+  el MP3 de Edge se decodifica con miniaudio mientras llega y se reproduce con
+  sounddevice en bloques de ~85 ms (parada cooperativa por bandera; abortar un
+  `write()` de PortAudio desde otro hilo hace segfault). Circuit breaker de 60 s
+  si Edge falla. Piper se carga perezoso (~180 MB RAM).
+- **Rutas (`paths.py`)**: única fuente de `DATA_DIR`; `LIA_DATA_DIR` la
+  sobrescribe (los smoke tests la apuntan a una carpeta temporal vía
+  `scripts/_sandbox.py`).
+- **Comandos compuestos (`core/compound.py`)**: corte solo ante un verbo de
+  orden, contexto de app (spotify/youtube/google), absorción del "abre X"
+  redundante, espera a la ventana de la app, `IntentSpec.atomic` para
+  meta-comandos (alias/macros). Test: `scripts/smoke_compuestos.py`.
+- **Inicio con Windows (`services/startup.py`)**: un VBS en Startup que lanza
+  `pythonw src/main.py`; se migra solo si viene de una versión anterior.
+- **Saludo vs rutina**: "buenos días" → `control.saludo` (solo saluda);
+  "rutina mañanera" → `internet.rutina`. Al arrancar, solo un saludo corto
+  (`briefing_automatico` = false).

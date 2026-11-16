@@ -15,20 +15,19 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
 import tempfile
 from datetime import date, datetime
 
+from hablado import dia_mes
 from core.intent import IntentSpec
 from core.matchers import after_trigger, contains_any
 from core.skill import Skill
 from mod_recordatorios import _parsear_fecha
+from paths import DATA_DIR
 
 logger = logging.getLogger("lia.plugin.universidad")
 
-_SRC_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_ROOT_DIR = sys._MEIPASS if getattr(sys, "frozen", False) else os.path.dirname(_SRC_DIR)
-UNI_PATH = os.path.join(_ROOT_DIR, "data", "lia_universidad.json")
+UNI_PATH = os.path.join(DATA_DIR, "lia_universidad.json")
 
 
 def _cargar() -> dict:
@@ -70,12 +69,8 @@ def examenes_proximos() -> list:
     return resultado
 
 
-_MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
-          "agosto", "septiembre", "octubre", "noviembre", "diciembre")
-
-
 def _fecha_hablada(fecha: date) -> str:
-    return f"{fecha.day} de {_MESES[fecha.month - 1]}"
+    return dia_mes(fecha)
 
 
 def _decir_dias(dias: int) -> str:

@@ -6,6 +6,8 @@ import urllib.parse
 import datetime
 import time
 
+from hablado import frase_fecha, frase_hora
+
 logger = logging.getLogger("lia.internet")
 
 try:
@@ -50,10 +52,9 @@ class InternetTools:
         día); rutina_inicio() sigue siendo la versión completa a pedido.
         """
         try:
-            ahora = datetime.datetime.now()
-            hora  = ahora.strftime("%I:%M")
-            ampm  = "de la mañana" if ahora.hour < 12 else "de la tarde"
-            self.lia.hablar(f"Son las {hora} {ampm}, {self.lia.persona.nombre}.")
+            hora = frase_hora(datetime.datetime.now())
+            verbo = "Es" if hora.startswith("la ") else "Son"
+            self.lia.hablar(f"{verbo} {hora}, {self.lia.persona.nombre}.")
         except Exception as ex:
             logger.error("Error en hora de briefing_corto: %s", ex)
 
@@ -70,17 +71,13 @@ class InternetTools:
         self.lia.registrar_actividad("Briefing corto automático")
 
     def rutina_inicio(self):
-        self.lia.hablar(f"Iniciando rutina, {self.lia.persona.nombre}. Veamos cómo va el día.")
+        self.lia.hablar(f"Rutina mañanera, {self.lia.persona.nombre}. Veamos cómo va el día.")
 
         try:
             ahora = datetime.datetime.now()
-            hora  = ahora.strftime("%I:%M")
-            ampm  = "de la mañana" if ahora.hour < 12 else "de la tarde"
-            dias  = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
-            meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio",
-                     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
-            self.lia.hablar(f"Son las {hora} {ampm}.")
-            self.lia.hablar(f"Hoy es {dias[ahora.weekday()]} {ahora.day} de {meses[ahora.month - 1]}.")
+            hora = frase_hora(ahora)
+            verbo = "Es" if hora.startswith("la ") else "Son"
+            self.lia.hablar(f"{verbo} {hora}. Hoy es {frase_fecha(ahora)}.")
         except Exception as ex:
             logger.error("Error en hora/fecha de rutina: %s", ex)
 

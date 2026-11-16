@@ -27,8 +27,12 @@ nombre (`ctx.service("sistema")`).
 
 from __future__ import annotations
 
+import difflib
 import logging
+import re
 import threading
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -43,6 +47,9 @@ class PendingAction:
     """Una acción incompleta: Lia hizo una pregunta y espera la respuesta."""
     question: str
     on_answer: Callable[[str], None]
+    # Se llama si la pregunta se cancela ("cancela", "aborta") en vez de
+    # responderse. La alarma lo usa para dejar de sonar.
+    on_cancel: Optional[Callable[[], None]] = None
     cancel_words: tuple = (
         "cancela", "cancel", "olvida", "olvídalo", "olvidalo",
         "nada", "no importa", "déjalo", "dejalo",
@@ -65,10 +72,9 @@ class AssistantContext:
         # control la usen a través de la fachada.
         self.kernel = None
 
-        # Motor TTS y ventana GUI: los conecta el kernel cuando existen.
+        # Motor TTS y detector de aplausos: los conecta el kernel cuando existen.
         self.voz = None
         self.detector = None
-        self._gui_window = None  # compat: algunos módulos lo consultan
 
         # Escritor primario del historial de actividades. El kernel lo apunta al
         # servicio legacy `mod_memoria` para que haya UN solo escritor de
@@ -78,6 +84,9 @@ class AssistantContext:
         # Contexto de sesión: estado de corta duración de la conversación.
         # Handlers anotan claves como "last_app", "current_topic", etc.
         self.session = SessionContext()
+
+        # Últimas frases dichas (monotonic, texto) → "¿qué dijiste?".
+        self._dichos: deque = deque(maxlen=20)
 
         # Estado de acción pendiente (pregunta de seguimiento).
         self._pending: Optional[PendingAction] = None
@@ -93,14 +102,60 @@ class AssistantContext:
         return self._services.get(nombre)
 
     # ── Salida de voz / logs (API nueva) ──────────────────────────────────
-    def say(self, texto: str) -> None:
-        """Dice algo: lo registra, lo publica al bus (GUI) y lo manda al TTS."""
+    # Frases separadas por menos de esto pertenecen a la misma respuesta
+    # (p.ej. la rutina mañanera dice 4-5 frases seguidas).
+    _RAFAGA_S = 3.0
+
+    def ultima_respuesta(self) -> list[str]:
+        """Frases de la última respuesta de Lia (para "¿qué dijiste?")."""
+        if not self._dichos:
+            return []
+        rafaga = [self._dichos[-1]]
+        for anterior in reversed(list(self._dichos)[:-1]):
+            if rafaga[0][0] - anterior[0] > self._RAFAGA_S:
+                break
+            rafaga.insert(0, anterior)
+        return [texto for _, texto in rafaga]
+
+    def say(self, texto: str, registrar: bool = True) -> None:
+        """
+        Dice algo: lo registra, lo publica al bus y lo manda al TTS.
+        registrar=False: no entra al historial de "¿qué dijiste?" (lo usa la
+        propia repetición, para que se pueda pedir varias veces).
+        """
         if not texto:
             return
+        if registrar:
+            self._dichos.append((time.monotonic(), texto))
         print(f"Lia: {texto}")
         self.bus.publish(Event.SPEAK, texto)
         if self.voz is not None:
             self.voz.decir(texto)
+
+    # ── Eco: Lia oyéndose a sí misma ──────────────────────────────────────
+    # Con bocinas, el micrófono capta la voz de Lia. Normalmente da igual (sin
+    # "Lia" se ignora), pero con una pregunta pendiente cualquier frase cuenta
+    # como respuesta: la alarma se "apagaría" sola al oír su propio aviso.
+    _ECO_S = 12.0
+    _ECO_SIMILITUD = 0.75
+
+    @staticmethod
+    def _plano(texto: str) -> str:
+        return re.sub(r"[^\w\s]", "", texto.lower()).strip()
+
+    def es_eco(self, oido: str) -> bool:
+        """True si `oido` es (casi) algo que Lia dijo hace unos segundos."""
+        oido = self._plano(oido)
+        if len(oido) < 4:
+            return False
+        limite = time.monotonic() - self._ECO_S
+        for ts, dicho in reversed(list(self._dichos)):
+            if ts < limite:
+                break
+            dicho = self._plano(dicho)
+            if oido in dicho or difflib.SequenceMatcher(None, oido, dicho).ratio() >= self._ECO_SIMILITUD:
+                return True
+        return False
 
     def emit(self, topic: str, payload=None) -> None:
         self.bus.publish(topic, payload)
@@ -109,7 +164,7 @@ class AssistantContext:
         self._activity_logger = fn
 
     def registrar_actividad(self, actividad: str) -> None:
-        """Registra una actividad (escritor primario legacy) y avisa a la GUI."""
+        """Registra una actividad (escritor primario legacy) y lo publica al bus."""
         try:
             if self._activity_logger is not None:
                 self._activity_logger(actividad)
@@ -128,23 +183,42 @@ class AssistantContext:
         self.say(texto)
 
     # ── Preguntas de seguimiento (sustituye _pedir/_resolver_pendiente) ───
-    def ask(self, question: str, on_answer: Callable[[str], None]) -> None:
+    def ask(self, question: str, on_answer: Callable[[str], None],
+            on_cancel: Optional[Callable[[], None]] = None) -> PendingAction:
         """
         Hace una pregunta y guarda un callback que se ejecutará con la respuesta.
         En lugar del antiguo dispatch central por `tipo` string, cada skill pasa
         su propio closure → menos acoplamiento, abierto a extensión.
+        question="" → espera respuesta sin decir nada (la alarma ya habló).
+        Devuelve la acción, para poder cancelarla solo si sigue siendo la vigente.
         """
+        accion = PendingAction(question=question, on_answer=on_answer, on_cancel=on_cancel)
         with self._pending_lock:
-            self._pending = PendingAction(question=question, on_answer=on_answer)
-        self.say(question)
+            self._pending = accion
+        if question:
+            self.say(question)
+        return accion
 
     def has_pending(self) -> bool:
         with self._pending_lock:
             return self._pending is not None
 
-    def cancel_pending(self) -> None:
+    def cancel_pending(self, accion: Optional[PendingAction] = None) -> None:
+        """Cancela la pregunta pendiente. Con `accion`, solo si sigue siendo esa."""
         with self._pending_lock:
+            pending = self._pending
+            if pending is None or (accion is not None and pending is not accion):
+                return
             self._pending = None
+        self._avisar_cancelada(pending)
+
+    @staticmethod
+    def _avisar_cancelada(pending: PendingAction) -> None:
+        if pending.on_cancel is not None:
+            try:
+                pending.on_cancel()
+            except Exception as ex:
+                logger.error("Error al cancelar acción pendiente: %s", ex, exc_info=True)
 
     def resolve_pending(self, respuesta: str) -> None:
         with self._pending_lock:
@@ -156,6 +230,7 @@ class AssistantContext:
         resp = respuesta.lower().strip()
         if any(w in resp for w in pending.cancel_words):
             self.say("Entendido, cancelado.")
+            self._avisar_cancelada(pending)
             return
         try:
             pending.on_answer(respuesta.strip())

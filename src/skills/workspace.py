@@ -6,8 +6,10 @@ workspace.py — Contexto de trabajo: proyecto activo, ejecutar, abrir/cerrar lo
 
 from __future__ import annotations
 
+import re
+
 from core.intent import IntentSpec
-from core.matchers import contains_any, without
+from core.matchers import any_of, contains_any, equals_any, without
 from core.skill import Skill
 
 
@@ -18,18 +20,41 @@ def _cerrar_ultimo(ctx, m): ctx.contexto.cerrar_ultimo()
 def _abortar(ctx, m): ctx.contexto.abortar()
 
 
+# "abre proyecto X", "abre el/mi proyecto (de) X", "abre X proyecto"…,
+# opcionalmente "… en vs code / en el editor / con visual studio code".
+_RE_EDITOR = (r"(?:vs\s*code|vscode|visual(?:\s+studio)?(?:\s+code)?|code|el\s+editor|"
+              r"el\s+visual)")
+_RE_ABRIR_PROYECTO = re.compile(
+    r"^(?:abre|abrir)\s+(?:el\s+|mi\s+|un\s+)?proyecto\s+(?:de\s+|del\s+|llamado\s+)?"
+    r"(?P<nombre>.+?)"
+    rf"(?:\s+(?:en|con)\s+(?:el\s+)?(?P<editor>{_RE_EDITOR}))?$"
+)
+_RE_SOLO_EDITOR = re.compile(rf"^(?:en|con)\s+(?:el\s+)?{_RE_EDITOR}$")
+
+
+def _match_abrir_proyecto(cmd: str):
+    m = _RE_ABRIR_PROYECTO.match(cmd)
+    if not m or _RE_SOLO_EDITOR.match(m.group("nombre")):
+        return None  # "abre el proyecto en vs code" (sin nombre) → proyecto activo
+    return {"nombre": m.group("nombre").strip(), "editor": m.group("editor") or ""}
+
+
 def _abrir_proyecto(ctx, m):
-    cmd_l = m.text
-    for kw in ("abre el proyecto ", "abrir proyecto ", "proyecto activo "):
-        if kw in cmd_l:
-            nombre = cmd_l.split(kw, 1)[-1].strip()
-            if nombre:
-                ctx.contexto.abrir_proyecto(nombre)
-            else:
-                ctx.ask("¿Cuál proyecto quieres abrir?",
-                        lambda r: ctx.contexto.abrir_proyecto(r))
-            return
-    ctx.ask("¿Cuál proyecto quieres abrir?", lambda r: ctx.contexto.abrir_proyecto(r))
+    nombre = m.slot("nombre", "").strip()
+    en_vscode = bool(m.slot("editor"))
+    if nombre:
+        ctx.contexto.abrir_proyecto(nombre, en_vscode=en_vscode)
+    else:
+        ctx.ask("¿Cuál proyecto quieres abrir?",
+                lambda r: ctx.contexto.abrir_proyecto(r, en_vscode=en_vscode))
+
+
+def _listar_carpetas_proyectos(ctx, m):
+    nombres = ctx.contexto.nombres_proyectos()
+    if not nombres:
+        ctx.say("No encontré tu carpeta de proyectos. Configúrala con proyectos_dir.")
+        return
+    ctx.say(f"Tienes {len(nombres)} proyectos: " + ", ".join(nombres) + ".")
 
 
 class WorkspaceSkill(Skill):
@@ -66,7 +91,10 @@ class WorkspaceSkill(Skill):
                        aliases=("abre lo último",),
                        examples=("abre lo último",)),
             IntentSpec(name="ws.cerrar_ultimo", priority=160,
-                       matcher=contains_any(("cierra lo último", "cierra lo ultimo", "cierra eso")),
+                       matcher=any_of(
+                           contains_any(("cierra lo último", "cierra lo ultimo", "cierra eso")),
+                           equals_any(("ciérralo", "cierralo", "ciérrala", "cierrala",
+                                       "ciérralos", "cierralos", "ciérralas", "cierralas"))),
                        handler=_cerrar_ultimo,
                        description="Cierra lo último que abriste",
                        aliases=("cierra lo último",),
@@ -82,11 +110,19 @@ class WorkspaceSkill(Skill):
             # contiene "abre el proyecto", pero debe llegar a aliases.crear (360),
             # no abrir un proyecto literal. Misma idea para definiciones de macro.
             IntentSpec(name="ws.abrir_proyecto", priority=210,
-                       matcher=without(
-                           contains_any(("abre el proyecto", "abrir proyecto", "proyecto activo")),
-                           ("alias", "macro")),
+                       matcher=without(_match_abrir_proyecto, ("alias", "macro")),
                        handler=_abrir_proyecto,
-                       description="Abre un proyecto conocido y lo deja activo",
-                       aliases=("abre el proyecto lia",),
-                       examples=("abre el proyecto lia",)),
+                       description="Abre un proyecto de tu carpeta de proyectos "
+                                   "(añade 'en vs code' para abrirlo en el editor)",
+                       aliases=("abre proyecto vexa", "abre el proyecto nodo en vs code"),
+                       examples=("abre proyecto sistema rca",
+                                 "abre el proyecto vexa en vs code")),
+            IntentSpec(name="ws.listar_proyectos", priority=211,
+                       matcher=contains_any(("qué proyectos tengo", "que proyectos tengo",
+                                             "cuáles son mis proyectos", "cuales son mis proyectos",
+                                             "mis carpetas de proyectos")),
+                       handler=_listar_carpetas_proyectos,
+                       description="Dice los proyectos de tu carpeta de proyectos",
+                       aliases=("qué proyectos tengo",),
+                       examples=("qué proyectos tengo",)),
         ]

@@ -1,25 +1,7 @@
 @echo off
-title Lia — Agregar al inicio
+title Lia - Iniciar con Windows
 chcp 65001 >nul
-
-:: Ejecutar el script Python con el mismo intérprete que tiene Lia
-:: %~dp0 = directorio de este .bat (scripts/)
-set "SCRIPT=%~dp0lia_agregar_inicio.py"
-
-:: Buscar Python (py launcher primero, luego python directo)
-where py >nul 2>&1
-if %errorlevel%==0 (
-    py "%SCRIPT%"
-) else (
-    where python >nul 2>&1
-    if %errorlevel%==0 (
-        python "%SCRIPT%"
-    ) else (
-        echo ERROR: No se encontro Python en el PATH.
-        echo Instala Python desde https://python.org
-        pause
-        exit /b 1
-    )
-)
-
+:: Doble clic: Lia arrancara sola al encender la PC.
+:: (Tambien puedes decirle "Lia, inicia con windows" o usar el icono de la bandeja.)
+python "%~dp0inicio_windows.py" activar || py "%~dp0inicio_windows.py" activar
 pause

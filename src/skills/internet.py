@@ -7,20 +7,29 @@ traducción, IP, conexión y noticias. Delega en `mod_internet`.
 from __future__ import annotations
 
 import logging
+import re
 import urllib.parse
 import webbrowser
 
 from core.intent import IntentSpec
-from core.matchers import contains_any
+from core.matchers import any_of, contains_any, contains_word_any, equals_any, without
 from core.skill import Skill
 
 logger = logging.getLogger("lia.skill.internet")
 
-_SINONIMOS_INICIO = (
-    "inicio", "rutina", "buenos días", "buen día", "buenas", "empecemos",
-    "comencemos", "arranquemos el día", "empezar el día", "empezar el dia",
-    "arrancamos", "buenos días lia", "hola lia", "qué hay de nuevo",
-    "que hay de nuevo", "cómo va todo", "como va todo",
+# Rutina mañanera: SOLO a pedido explícito. Los saludos ("buenos días",
+# "hola") ya NO la disparan: los atiende control.saludo con un saludo simple.
+_SINONIMOS_RUTINA = (
+    "rutina", "empecemos el día", "empecemos el dia", "comencemos el día",
+    "comencemos el dia", "arranquemos el día", "arranquemos el dia",
+    "empezar el día", "empezar el dia", "qué hay de nuevo", "que hay de nuevo",
+    "cómo va todo", "como va todo",
+)
+# Frases que MENCIONAN la rutina pero piden otra cosa ("anota revisar la
+# rutina de ejercicio", "crea macro rutina", "recuérdame la rutina...").
+_RUTINA_EXCLUYE = (
+    "anota", "agrega", "añade", "pendiente", "recuerda", "recuérda",
+    "recordatorio", "tarea", "nota ", "idea", "meta ", "macro", "alias",
 )
 _SINONIMOS_CLIMA = (
     "clima", "tiempo", "cómo está el clima", "como esta el clima",
@@ -45,13 +54,24 @@ def _wikipedia(ctx, m):
         ctx.say("¿Qué quieres buscar en Wikipedia?")
 
 
+_RE_YT_VERBO = re.compile(r"^(?:busca(?:r|me)?|búscame|pon(?:me)?|reproduce|mira|ver|abre|encuentra)\s+")
+_RE_YT_APP = re.compile(r"\s*\b(?:en\s+)?(?:el\s+)?youtube\b\s*")
+
+
+def _consulta_youtube(texto: str) -> str:
+    """'pon lofi en youtube' / 'busca en youtube lofi' / 'youtube lofi' → 'lofi'."""
+    consulta = _RE_YT_APP.sub(" ", texto).strip()
+    consulta = _RE_YT_VERBO.sub("", consulta).strip()
+    return consulta.strip(" ,.")
+
+
 def _youtube(ctx, m):
-    consulta = m.text.replace("busca en youtube", "").replace("youtube", "").strip()
+    consulta = _consulta_youtube(m.text)
     if consulta:
         ctx.internet.buscar_youtube(consulta)
     else:
-        ctx.ask("¿Qué quieres buscar en YouTube?",
-                lambda r: ctx.internet.buscar_youtube(r))
+        # "Lia, youtube" / "abre youtube" → abrir YouTube, no interrogar.
+        ctx.sistema.open_url("https://www.youtube.com", "YouTube")
 
 
 def _traduce(ctx, m):
@@ -77,10 +97,16 @@ class InternetSkill(Skill):
     def intents(self, ctx):
         return [
             IntentSpec(name="internet.rutina", priority=70,
-                       matcher=contains_any(_SINONIMOS_INICIO), handler=_rutina,
-                       description="Rutina de inicio del día: saludo, clima y pendientes",
-                       aliases=("buenos días", "inicio"),
-                       examples=("buenos días", "inicio", "hola lia")),
+                       matcher=without(
+                           any_of(contains_word_any(_SINONIMOS_RUTINA),
+                                  equals_any(("inicio", "empecemos", "comencemos",
+                                              "arrancamos"))),
+                           _RUTINA_EXCLUYE),
+                       handler=_rutina,
+                       description="Rutina mañanera: hora, fecha, clima, pendientes y Calendar",
+                       aliases=("rutina mañanera", "rutina de la mañana"),
+                       examples=("rutina mañanera", "rutina de la mañana",
+                                 "empecemos el día")),
             IntentSpec(name="internet.maps", priority=268,
                        matcher=contains_any(("maps ", "abre maps", "google maps")),
                        handler=_maps,

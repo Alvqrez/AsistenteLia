@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 from typing import Optional, Protocol
 
+from core.compound import CompoundPlanner, esperar_ventana
 from core.event_bus import Event
 from core.intent import IntentMatch, IntentSpec
 from core.normalizer import normalize
@@ -46,6 +47,13 @@ class IntentRouter:
         self.ai_resolver = ai_resolver
         # Callback opcional de fallback cuando nada coincide (lo pone el kernel).
         self.on_unhandled = None
+        self._compuestos = CompoundPlanner(
+            match=self.match,
+            normalize=lambda t: normalize(t, self.ctx.config),
+        )
+        # Sube con cada kill switch ("aborta"): un comando compuesto en curso
+        # en otro hilo lo ve y no ejecuta sus pasos restantes.
+        self._cortes = 0
 
     # ── Registro ───────────────────────────────────────────────────────────
     def register(self, spec: IntentSpec) -> None:
@@ -66,6 +74,13 @@ class IntentRouter:
     @property
     def _global_specs(self) -> list[IntentSpec]:
         return [s for s in self.specs if s.global_override]
+
+    def es_global(self, raw: str) -> bool:
+        """True si `raw` es un kill switch ("aborta"): el kernel lo atiende al
+        instante, sin esperar a que termine el comando en curso."""
+        globales = self._global_specs
+        return bool(globales and raw and raw.strip()
+                    and self.match(normalize(raw, self.ctx.config), specs=globales) is not None)
 
     # ── Matching ─────────────────────────────────────────────────────────────
     def match(self, cmd_lower: str, specs: Optional[list[IntentSpec]] = None) -> Optional[IntentMatch]:
@@ -97,31 +112,30 @@ class IntentRouter:
                              "skill": match.spec.skill,
                              "category": match.spec.category})
 
-    # ── Compound splitting ────────────────────────────────────────────────────
-    def _try_split_compound(self, text: str) -> Optional[list[str]]:
-        """
-        Intenta dividir 'A y B' en [A, B] solo si TODAS las partes coinciden
-        con intents conocidos. Elimina falsos positivos porque el check de match
-        es el mismo router (sin efectos secundarios).
+    # ── Comandos compuestos ───────────────────────────────────────────────
+    def _plan_compuesto(self, cmd_l: str):
+        """Lista de Pasos si `cmd_l` es una doble instrucción; si no, None."""
+        return self._compuestos.plan(cmd_l)
 
-        Separadores probados en orden de especificidad (los largos primero para
-        no cortar " y también" como " y " + "también").
-        """
-        separators = [
-            " y también ",
-            " y luego ",
-            " y después ",
-            " luego ",
-            " después ",
-            " y ",
-        ]
-        for sep in separators:
-            if sep not in text:
-                continue
-            parts = [p.strip() for p in text.split(sep) if p.strip()]
-            if len(parts) >= 2 and all(self.match(p) is not None for p in parts):
-                return parts
-        return None
+    def _ejecutar_compuesto(self, ctx, pasos) -> None:
+        logger.info("Comando compuesto: %s", " | ".join(p.texto for p in pasos))
+        cortes = self._cortes
+        for i, paso in enumerate(pasos):
+            if self._cortes != cortes:
+                logger.info("Compuesto cancelado por 'aborta' antes de '%s'.", paso.texto)
+                break
+            self._dispatch(ctx, paso.match)
+            ultimo = i == len(pasos) - 1
+            if ultimo:
+                break
+            if ctx.has_pending():
+                # El paso hizo una pregunta: la respuesta del usuario manda.
+                logger.info("Compuesto detenido: '%s' dejó una pregunta pendiente.",
+                            paso.texto)
+                break
+            if paso.esperar_app:
+                esperar_ventana(ctx, paso.esperar_app,
+                                cancelado=lambda: self._cortes != cortes)
 
     # ── Despacho ───────────────────────────────────────────────────────────
     def handle_text(self, raw: str) -> bool:
@@ -145,6 +159,7 @@ class IntentRouter:
         if self._global_specs:
             global_match = self.match(cmd_l, specs=self._global_specs)
             if global_match is not None:
+                self._cortes += 1
                 self._dispatch(ctx, global_match)
                 return True
 
@@ -155,15 +170,12 @@ class IntentRouter:
             ctx.resolve_pending(cmd_l)
             return True
 
-        # 3a) Comandos compuestos: "abre spotify y sube el volumen al 70".
-        # Solo divide si AMBAS partes matchean intents conocidos (sin efectos
-        # secundarios). Si no, cae al matching normal (3b).
-        compound_parts = self._try_split_compound(cmd_l)
-        if compound_parts:
-            for part in compound_parts:
-                m = self.match(part)
-                if m is not None:
-                    self._dispatch(ctx, m)
+        # 3a) Comandos compuestos: "abre spotify y reproduce X", "abre google
+        # y busca Y". Ver core/compound.py (corte solo ante un verbo de orden,
+        # contexto de app, espera a la ventana). Si no aplica, sigue 3b.
+        pasos = self._plan_compuesto(cmd_l)
+        if pasos:
+            self._ejecutar_compuesto(ctx, pasos)
             return True
 
         # 3b) Intención determinista única.

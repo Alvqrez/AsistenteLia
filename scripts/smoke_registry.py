@@ -16,6 +16,7 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
+import _sandbox  # noqa: F401 — aísla data/ y Notas/ en una carpeta temporal
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.context import AssistantContext

@@ -20,6 +20,8 @@ import json
 import logging
 import os
 import platform
+import queue
+import re
 import sys
 import threading
 import time
@@ -52,19 +54,26 @@ from mod_voz import VozEngine
 import mod_sonidos
 
 from services.command_history import CommandHistory
+from services.habitos import Habitos
 from services.unrecognized_log import UnrecognizedLog
 from services.webhook_server import WebhookServer
 from services.desktop.base import NullDesktopService
 from services.desktop.windows import WindowsDesktopService
 from services.memory_store import MemoryStore
 from services.scheduler import PersistentScheduler
+from services.stt_google import GoogleSTT
+from paths import DATA_DIR, ROOT_DIR
 
 logger = logging.getLogger("lia.kernel")
 
-_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_ROOT_DIR = sys._MEIPASS if getattr(sys, "frozen", False) else os.path.dirname(_SRC_DIR)
-_DATA_DIR = os.path.join(_ROOT_DIR, "data")
-os.makedirs(_DATA_DIR, exist_ok=True)
+# Palabra de activación. Google a veces transcribe "Lia" como "Leah", "Lea" u
+# otras variantes fonéticas en es-MX; se aceptan todas, pero SOLO como palabra
+# completa (\b): "familia", "alias" o "pelea" ya no activan ni se mutilan.
+_WAKE_RX = re.compile(r"\b(?:l[ií]a|leah|lea)\b,?")
+_WAKE_SOLO_RX = re.compile(r"^\s*(?:l[ií]a|leah|lea)\s*[,.!?]*\s*$")
+
+_ROOT_DIR = ROOT_DIR
+_DATA_DIR = DATA_DIR  # ver paths.py (LIA_DATA_DIR)
 
 
 class ExtendedSystemTools(FileOpsTools, SystemTools):
@@ -73,17 +82,22 @@ class ExtendedSystemTools(FileOpsTools, SystemTools):
 
 
 class LiaKernel:
-    def __init__(self, gui_window=None) -> None:
+    def __init__(self) -> None:
         self.is_active = True
         self._last_sin_conexion_ts = 0.0
         self._active_lock = threading.Lock()
         self._shutdown_flag = threading.Event()
         self._resume_event = threading.Event()
         self._resume_event.set()  # activa al inicio
+        # Colas del pipeline de voz (las crea run(); sin ellas —tests— todo
+        # corre en línea en el hilo que llama).
+        self._cola_audio: queue.Queue | None = None
+        self._cola_comandos: queue.Queue | None = None
+        self._stt = GoogleSTT()
 
         # ── Infraestructura ──────────────────────────────────────────────
         self.bus = EventBus()
-        self.config = ConfigManager(_ROOT_DIR)
+        self.config = ConfigManager(_ROOT_DIR, data_dir=_DATA_DIR)
         self.persona = Persona(nombre=self.config.get("usuario", "Leonardo")
                                if self.config.get("usuario") else "Leonardo")
         self.persona.set_modo(self.config.get("tts_mode", "normal"))
@@ -92,16 +106,14 @@ class LiaKernel:
         self.ctx = AssistantContext(self.bus, self.config, self.persona, self.memory)
         self.ctx.kernel = self
 
-        # ── GUI: la ventana se suscribe al bus para logs/estado (Fase 11) ─
-        self._gui_window = gui_window
-        self.ctx._gui_window = gui_window
-        self._wire_gui(gui_window)
-
         # ── Voz (TTS) ────────────────────────────────────────────────────
         # Resiliencia: si falla un subsistema de audio, Lia arranca igual en
-        # modo degradado (la GUI y los comandos por texto siguen funcionando).
+        # modo degradado (los comandos por texto/webhook siguen funcionando).
         try:
             self.voz = VozEngine(
+                voice=self.config.get("tts_voz_edge", "es-MX-DaliaNeural"),
+                motor=self.config.get("tts_motor", "edge"),
+                piper_voice=self.config.get("tts_voz_piper", "es_MX-claude-high"),
                 on_speak_start=lambda: self.detector.set_lia_hablando(True)
                                if getattr(self, "detector", None) else None,
                 on_speak_end=lambda: self.detector.set_lia_hablando(False)
@@ -134,7 +146,7 @@ class LiaKernel:
             self.recognizer.non_speaking_duration = 0.5
             logger.info("STT: energy_threshold=%d, dynamic=True", energy)
         except Exception as ex:
-            logger.error("Micrófono no disponible (%s). Modo solo-texto (GUI).", ex)
+            logger.error("Micrófono no disponible (%s). Modo solo-texto (webhook).", ex)
             self.recognizer = None
             self.microphone = None
 
@@ -184,6 +196,11 @@ class LiaKernel:
         self.command_history = CommandHistory(self.bus)
         self.ctx.attach_service("command_history", self.command_history)
 
+        # Hábitos: qué abres y a qué hora (persistente, local) → "lo de siempre".
+        self.habitos = Habitos(self.bus, _DATA_DIR,
+                               historial_legacy=os.path.join(_DATA_DIR, "lia_historial.json"))
+        self.ctx.attach_service("habitos", self.habitos)
+
         # Registro de comandos NO reconocidos: alimenta el aprendizaje de aliases
         # (las frases que más se repiten sin entenderse son candidatas a alias).
         self.unrecognized = UnrecognizedLog(_DATA_DIR)
@@ -210,13 +227,16 @@ class LiaKernel:
         self.ctx.say(self.persona.saludo_inicio())
         mod_sonidos.sonido_inicio()
 
-        # Briefing corto proactivo: una vez por día calendario, sin abrir el
-        # navegador (eso queda exclusivo de "buenos días" cuando el usuario
-        # lo pide explícitamente). Se lanza en un hilo demorado para que el
-        # STT tenga tiempo de calibrar adjust_for_ambient_noise sin interferencia
-        # del audio TTS del propio saludo (si se ejecutara aquí de forma síncrona,
-        # el recognizer calibraría con la voz de Lia como "ruido ambiente" y el
-        # umbral de energía quedaría demasiado alto, impidiendo escuchar comandos).
+        # Briefing proactivo (hora + clima + pendientes) una vez al día.
+        # DESACTIVADO por defecto (decisión del usuario: al arrancar solo un
+        # saludo corto; la rutina completa es a pedido con "rutina mañanera").
+        # Se reactiva con "briefing_automatico": true en lia_config.json.
+        if self.config.get("briefing_automatico", False):
+            self._programar_briefing()
+
+    def _programar_briefing(self) -> None:
+        # Hilo demorado: deja que el STT calibre adjust_for_ambient_noise sin
+        # la voz de Lia de fondo (si no, el umbral de energía queda muy alto).
         def _lanzar_briefing():
             try:
                 hoy = datetime.date.today().isoformat()
@@ -257,38 +277,6 @@ class LiaKernel:
         # doble escritura con MemoryStore).
         ctx.set_activity_logger(self.memoria.registrar_actividad)
 
-    # ── GUI / EventBus ─────────────────────────────────────────────────────
-    def set_gui_window(self, window) -> None:
-        """Conecta la ventana después de construirla (resuelve el orden ventana↔kernel)."""
-        self._gui_window = window
-        self.ctx._gui_window = window
-        self._wire_gui(window)
-
-    def _wire_gui(self, gui_window) -> None:
-        if gui_window is None:
-            return
-
-        def _on_speak(texto):
-            try:
-                gui_window.signal_log.emit(f"🗣 {texto}")
-            except Exception as ex:
-                logger.debug("signal_log.emit falló: %s", ex)
-
-        def _on_activity(act):
-            try:
-                gui_window.signal_log.emit(f"✓ {act}")
-            except Exception as ex:
-                logger.debug("signal_log.emit falló: %s", ex)
-
-        def _on_status(estado):
-            try:
-                gui_window.signal_status.emit(estado)
-            except Exception as ex:
-                logger.debug("signal_status.emit falló: %s", ex)
-
-        self.bus.subscribe(Event.SPEAK, _on_speak)
-        self.bus.subscribe(Event.ACTIVITY, _on_activity)
-        self.bus.subscribe(Event.STATUS, _on_status)
 
     # ── Feedback sonoro ───────────────────────────────────────────────────
     # Categorías de acción "muda" en modo mínimo: el éxito se confirma con un
@@ -307,6 +295,7 @@ class LiaKernel:
         self.bus.subscribe(Event.COMMAND_EXECUTED, _on_command_executed)
 
     # ── Fallback de intención no reconocida ───────────────────────────────
+    _MAX_PALABRAS_SIN_RESPUESTA = 12
     # Palabras con las que el usuario acepta la sugerencia ofrecida. Las de
     # rechazo/cancelación ya las maneja PendingAction.cancel_words en el ctx.
     _AFIRMATIVOS = ("si", "sí", "claro", "dale", "hazlo", "ok", "okay",
@@ -320,6 +309,15 @@ class LiaKernel:
             self.unrecognized.record(cmd_l)
         except Exception as ex:
             logger.debug("No se pudo registrar comando no reconocido: %s", ex)
+
+        # Frase larga sin comando = casi siempre charla de fondo (TV, videos):
+        # en el log real, 85 de 200 frases no reconocidas tenían >12 palabras y
+        # ninguna era una orden. Responder "no le he entendido" a eso solo
+        # interrumpe; basta el sonido de error.
+        if len(cmd_l.split()) > self._MAX_PALABRAS_SIN_RESPUESTA:
+            logger.info("Frase larga no reconocida (probable charla de fondo); sin respuesta hablada.")
+            mod_sonidos.sonido_error()
+            return
 
         # Inteligencia offline: ¿hay un comando registrado MUY parecido? Si lo
         # hay, lo ofrecemos en vez de rendirnos. El usuario confirma con "sí"
@@ -364,9 +362,9 @@ class LiaKernel:
             pass
         self.ctx.registrar_actividad(f"Recordatorio disparado: {msg}")
 
-    # ── API pública usada por skills y GUI ─────────────────────────────────
+    # ── API pública usada por skills y webhook ─────────────────────────────
     def handle_text(self, raw: str) -> bool:
-        """Punto de entrada de un comando ya limpio. Lo usa el bucle STT y la GUI."""
+        """Punto de entrada de un comando ya limpio. Lo usa el bucle STT y el webhook."""
         return self.router.handle_text(raw)
 
     # Compat: el bridge web llamaba lia._parse_command(...).
@@ -444,99 +442,236 @@ class LiaKernel:
             self.sistema.modo_juego()
 
     # ── Bucle de escucha (STT) ─────────────────────────────────────────────
+    # Estructura:
+    #   _listen_loop      → abre el micrófono y lo REABRE si Windows lo cierra
+    #   _sesion_escucha   → escucha frases mientras el micrófono esté sano
+    #   _procesar_audio   → palabra de activación + transcripción + ruteo
+    #
+    # Pipeline en 3 hilos (lo arma run()):
+    #   LiaSTT       escucha frases y las encola; nunca espera a la red
+    #   LiaReconoce  transcribe (Google, conexión persistente) + activación
+    #   LiaComandos  ejecuta los comandos en orden
+    # Antes todo corría en LiaSTT: mientras Google transcribía (~0.9 s) o un
+    # comando esperaba (Spotify espera su ventana hasta 12 s, buscar archivos
+    # hasta 2.5 s) el micrófono no capturaba: Lia estaba sorda y "aborta" no
+    # se oía hasta que el comando terminaba. Ahora "aborta" corta al instante.
+    _MAX_FRASES_EN_COLA = 3     # ruido continuo (TV) no acumula retraso
+    #
+    # Antes el micrófono se abría UNA vez: al suspender la PC, apagar unos
+    # audífonos Bluetooth o cambiar de dispositivo, cada listen() fallaba con
+    # "Stream closed" y el bucle reintentaba cada 0.5 s con el stream muerto
+    # PARA SIEMPRE (Lia sorda hasta reiniciar; ~5.300 líneas de error en el log).
+    _REINTENTO_MIC_MAX_S = 30.0
+    _ERRORES_SEGUIDOS_MAX = 5   # errores no-OSError seguidos → reabrir micrófono
+
+    class _MicrofonoPerdido(Exception):
+        """El stream de audio murió: hay que reabrir el micrófono."""
+
+    def _nuevo_microfono(self):
+        indice = self.config.get("mic_device_index")
+        return sr.Microphone(device_index=int(indice)) if indice not in (None, "") else sr.Microphone()
+
     def _listen_loop(self) -> None:
         if self.microphone is None or self.recognizer is None:
-            logger.warning("Sin micrófono: el bucle de voz no arranca (usa la GUI por texto).")
+            logger.warning("Sin micrófono: el bucle de voz no arranca (usa el webhook por texto).")
             return
-        with self.microphone as src:
-            self.recognizer.adjust_for_ambient_noise(src, duration=2.0)
-            print(f"   [STT] Umbral de energía: {self.recognizer.energy_threshold:.0f}  (dynamic=ON)")
-            print("   [STT] Escuchando... di 'Lia' seguido de tu comando")
+        intentos = 0
+        while not self._shutdown_flag.is_set():
+            try:
+                if intentos:
+                    # Objeto nuevo: PyAudio vuelve a enumerar dispositivos y toma
+                    # el predeterminado ACTUAL (p.ej. tras reconectar audífonos).
+                    self.microphone = self._nuevo_microfono()
+                with self.microphone as src:
+                    self.recognizer.adjust_for_ambient_noise(src, duration=1.5 if intentos else 2.0)
+                    if intentos:
+                        logger.info("Micrófono recuperado tras %d intento(s).", intentos)
+                        mod_sonidos.sonido_confirmacion()
+                        self.ctx.say("Micrófono reconectado.")
+                    else:
+                        print(f"   [STT] Umbral de energía: {self.recognizer.energy_threshold:.0f}  (dynamic=ON)")
+                        print("   [STT] Escuchando... di 'Lia' seguido de tu comando")
+                    intentos = 0
+                    self._sesion_escucha(src)
+            except Exception as ex:  # incluye _MicrofonoPerdido y fallos al abrir
+                if self._shutdown_flag.is_set():
+                    break
+                intentos += 1
+                espera = min(self._REINTENTO_MIC_MAX_S, 2.0 ** min(intentos, 5))
+                if intentos == 1:
+                    logger.warning("Perdí el micrófono (%s). Reintentando…", ex)
+                    mod_sonidos.sonido_error()
+                    self.ctx.say("Perdí el micrófono. Lo vuelvo a intentar.")
+                else:
+                    logger.debug("Micrófono aún no disponible (%s); próximo intento en %.0f s.",
+                                 ex, espera)
+                self._shutdown_flag.wait(espera)
 
-            while not self._shutdown_flag.is_set():
+    def _sesion_escucha(self, src) -> None:
+        """Escucha frases hasta el apagado. Lanza _MicrofonoPerdido si el stream muere."""
+        errores_seguidos = 0
+        while not self._shutdown_flag.is_set():
+            if not self.active():
+                # En pausa: dormir sin capturar audio. Despierta con resume() o
+                # cada 60 s para re-chequear el apagado.
+                self._resume_event.wait(timeout=60)
+                continue
+            try:
+                audio = self.recognizer.listen(src, timeout=None, phrase_time_limit=10)
+            except OSError as ex:
+                raise self._MicrofonoPerdido(str(ex)) from ex
+            except Exception as ex:
+                errores_seguidos += 1
+                if errores_seguidos >= self._ERRORES_SEGUIDOS_MAX:
+                    raise self._MicrofonoPerdido(str(ex)) from ex
+                logger.warning("Error escuchando (%d seguidos): %s", errores_seguidos, ex)
+                time.sleep(0.5)
+                continue
+            errores_seguidos = 0
+            self._entregar_audio(audio)
 
-                if not self.active():
-                    # En pausa: dormir sin capturar audio. El bucle despierta
-                    # cuando resume() dispara _resume_event o cada 60s para
-                    # re-chequear el flag de shutdown.
-                    self._resume_event.wait(timeout=60)
-                    continue
-
+    def _entregar_audio(self, audio) -> None:
+        """Pasa una frase capturada a LiaReconoce (o la procesa en línea sin pipeline)."""
+        # Suprimir el detector de aplausos YA, antes del reconocimiento: evita
+        # que la "L" plosiva de "Lia" cuente como aplauso mientras se transcribe.
+        if self.detector is not None:
+            self.detector.notificar_voz_detectada(duracion_supresion=2.0)
+        cola = self._cola_audio
+        if cola is None:
+            self._procesar_audio_seguro(audio)
+            return
+        while True:
+            try:
+                cola.put_nowait(audio)
+                return
+            except queue.Full:
                 try:
-                    audio = self.recognizer.listen(src, timeout=None,
-                                                   phrase_time_limit=10)
-                    # Suprimir clap detector INMEDIATAMENTE al capturar audio,
-                    # antes del reconocimiento. Evita que la "L" plosiva de "Lia"
-                    # llegue al detector mientras el API procesa la respuesta.
-                    if self.detector is not None:
-                        self.detector.notificar_voz_detectada(duracion_supresion=2.0)
-
-                    cmd = self.recognizer.recognize_google(audio, language="es-MX").lower()
-                    print(f"[STT] Escuché: '{cmd}'")
-                    self.bus.publish(Event.LISTENING, cmd)
-
-                    # Wake word: Google a veces transcribe "Lia" como "Leah",
-                    # "Lea" u otras variantes fonéticas en es-MX. Las aceptamos
-                    # todas para no perder comandos.
-                    _WW = ("lia", "lía", "leah", "lea")
-                    if cmd.strip() in _WW:
-                        self.ctx.say(self.persona.saludo_corto())
-                        continue
-
-                    # Si hay acción pendiente, cualquier respuesta la completa.
-                    if self.ctx.has_pending():
-                        limpio = self._limpiar(cmd)
-                        if limpio:
-                            self.handle_text(limpio)
-                        continue
-
-                    # Palabra de activación obligatoria.
-                    if not any(w in cmd for w in _WW):
-                        continue
-
-                    mod_sonidos.sonido_escuchando()
-                    limpio = self._limpiar(cmd)
-                    if limpio:
-                        self.memory.remember_short("user", limpio)
-                        if hasattr(self, "contexto"):
-                            self.contexto.registrar_comando(limpio)
-                        self.handle_text(limpio)
-
-                except sr.UnknownValueError:
+                    cola.get_nowait()  # descarta la frase más vieja (ruido acumulado)
+                    logger.debug("Cola de audio llena; descarté la frase más antigua.")
+                except queue.Empty:
                     pass
-                except sr.RequestError as ex:
-                    # Si no avisamos, el usuario percibe esto como "Lia no
-                    # escucha": el microfono SI capturo el audio, pero la API
-                    # de reconocimiento (red) fallo. Throttle de 15s para no
-                    # repetir el aviso si varios intentos fallan en cadena
-                    # durante un corte de conexion sostenido.
-                    print(f"Error reconocimiento: {ex}")
-                    logger.warning("STT RequestError (red): %s", ex)
-                    ahora = time.time()
-                    if ahora - self._last_sin_conexion_ts > 15:
-                        self._last_sin_conexion_ts = ahora
-                        mod_sonidos.sonido_error()
-                        self.ctx.say(self.persona.sin_conexion())
-                except Exception as ex:
-                    logger.warning("Error inesperado en listen_loop: %s", ex, exc_info=True)
-                    time.sleep(0.5)
+
+    def _procesar_audio_seguro(self, audio) -> None:
+        try:
+            self._procesar_audio(audio)
+        except Exception as ex:
+            logger.warning("Error procesando una frase: %s", ex, exc_info=True)
+
+    def _bucle_reconocimiento(self) -> None:
+        while not self._shutdown_flag.is_set():
+            try:
+                audio = self._cola_audio.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            self._procesar_audio_seguro(audio)
+        self._stt.cerrar()
+
+    def _bucle_comandos(self) -> None:
+        while not self._shutdown_flag.is_set():
+            try:
+                texto = self._cola_comandos.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            try:
+                self.handle_text(texto)
+            except Exception as ex:
+                logger.error("Error ejecutando '%s': %s", texto, ex, exc_info=True)
+
+    def _ejecutar(self, texto: str) -> None:
+        """Ejecuta un comando de voz. Los kill switches ("aborta") se atienden
+        en el acto y descartan lo que estuviera en cola; el resto va en orden
+        al hilo de comandos para no bloquear la escucha."""
+        cola = self._cola_comandos
+        if cola is None:
+            self.handle_text(texto)
+            return
+        if self.router.es_global(texto):
+            try:
+                while True:
+                    cola.get_nowait()
+            except queue.Empty:
+                pass
+            self.handle_text(texto)
+            return
+        cola.put(texto)
+
+    def _procesar_audio(self, audio) -> None:
+        # Nota (2026-11): se evaluó filtrar "Lia" localmente con Vosk antes de
+        # mandar el audio a Google. Descartado con datos: el modelo pequeño
+        # (40 MB) solo reconoció "Lia" en 29/60 comandos (la confunde con "ya",
+        # "la", "día", "guía"); el grande (1.4 GB) es demasiado pesado para este
+        # equipo. El filtro sigue siendo el regex sobre el texto (_WAKE_RX).
+        try:
+            cmd = self._stt.reconocer(audio, language="es-MX").lower()
+        except sr.UnknownValueError:
+            return
+        except sr.RequestError as ex:
+            # Sin esto el usuario percibe "Lia no escucha": el micrófono SÍ
+            # capturó, pero la API (red) falló. Throttle de 15 s.
+            logger.warning("STT RequestError (red): %s", ex)
+            ahora = time.time()
+            if ahora - self._last_sin_conexion_ts > 15:
+                self._last_sin_conexion_ts = ahora
+                mod_sonidos.sonido_error()
+                self.ctx.say(self.persona.sin_conexion())
+            return
+
+        print(f"[STT] Escuché: '{cmd}'")
+        self.bus.publish(Event.LISTENING, cmd)
+
+        # Solo "Lia" (o variantes que Google transcribe: Leah, Lea…).
+        if _WAKE_SOLO_RX.match(cmd):
+            self.ctx.say(self.persona.saludo_corto())
+            return
+
+        # Si hay acción pendiente, cualquier respuesta la completa. Se mira
+        # DESPUÉS de transcribir: la pregunta pudo hacerse mientras tanto en
+        # el hilo de comandos.
+        if self.ctx.has_pending():
+            if self.ctx.es_eco(cmd):
+                logger.debug("Ignoro eco de mi propia voz: '%s'", cmd)
+                return
+            limpio = self._limpiar(cmd)
+            if limpio:
+                self._ejecutar(limpio)
+            return
+
+        # Palabra de activación obligatoria (segunda verificación, sobre el texto).
+        if not _WAKE_RX.search(cmd):
+            return
+
+        mod_sonidos.sonido_escuchando()
+        limpio = self._limpiar(cmd)
+        if limpio:
+            self.memory.remember_short("user", limpio)
+            if hasattr(self, "contexto"):
+                self.contexto.registrar_comando(limpio)
+            self._ejecutar(limpio)
 
     @staticmethod
     def _limpiar(cmd: str) -> str:
-        return (cmd.replace("lía,", "").replace("lia,", "")
-                .replace("leah,", "").replace("lea,", "")
-                .replace("lía", "").replace("lia", "")
-                .replace("leah", "").replace("lea ", "")
-                .strip().strip(",. "))
+        # Solo quita la palabra de activación COMPLETA. Antes se usaba
+        # str.replace("lia", ""), que mutilaba palabras: "alias" → "as",
+        # "familia" → "fam", "auxiliar" → "auxir" (rompía "crea alias ..." por voz).
+        limpio = _WAKE_RX.sub(" ", cmd)
+        return re.sub(r"\s{2,}", " ", limpio).strip().strip(",. ")
+
+    def _iniciar_pipeline(self) -> None:
+        """Arranca los 3 hilos de voz: escucha → reconocimiento → comandos."""
+        self._cola_audio = queue.Queue(maxsize=self._MAX_FRASES_EN_COLA)
+        self._cola_comandos = queue.Queue()
+        threading.Thread(target=self._bucle_comandos, daemon=True, name="LiaComandos").start()
+        threading.Thread(target=self._bucle_reconocimiento, daemon=True, name="LiaReconoce").start()
+        threading.Thread(target=self._listen_loop, daemon=True, name="LiaSTT").start()
 
     def run(self) -> None:
-        threading.Thread(target=self._listen_loop, daemon=True, name="LiaSTT").start()
+        self._iniciar_pipeline()
         try:
             if self.detector is not None:
                 self.detector.start_loop(shutdown_flag=self._shutdown_flag)
             else:
                 # Sin detector de aplausos: el hilo se mantiene vivo hasta el apagado
-                # (la GUI sigue operando por texto).
+                # (el webhook y el icono de bandeja siguen operando).
                 self._shutdown_flag.wait()
         except KeyboardInterrupt:
             print("\nLia detenida.")

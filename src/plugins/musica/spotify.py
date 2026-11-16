@@ -16,12 +16,13 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import re
 import threading
 import time
 import urllib.parse
 
 from core.intent import IntentSpec
-from core.matchers import contains_any, regex
+from core.matchers import any_of, contains_any, equals_any, regex
 from core.skill import Skill
 
 logger = logging.getLogger("lia.plugin.spotify")
@@ -35,8 +36,6 @@ except ImportError:  # pragma: no cover
 _VK_MEDIA_PLAY_PAUSE = 0xB3
 _VK_MEDIA_NEXT = 0xB0
 _VK_MEDIA_PREV = 0xB1
-_VK_VOLUME_UP = 0xAF
-_VK_VOLUME_DOWN = 0xAE
 _KEYEVENTF_KEYUP = 0x0002
 _VK_TAB = 0x09
 _VK_RETURN = 0x0D
@@ -104,25 +103,32 @@ def _anterior(ctx, m):
     ctx.say("Canción anterior.")
 
 
+# Volumen del SISTEMA vía services.sistema_win: exacto con pycaw (y dice el
+# nivel); sin pycaw, cae a las teclas multimedia como antes.
+_PASO_VOLUMEN = 10
+
+
+def _decir_volumen(ctx, nivel, por_defecto: str) -> None:
+    ctx.say(f"Volumen al {nivel} por ciento." if nivel is not None else por_defecto)
+
+
 def _subir_volumen(ctx, m):
-    _tecla(_VK_VOLUME_UP, veces=5)  # cada pulsación = 2%
-    ctx.say("Volumen arriba.")
+    from services import sistema_win
+    _decir_volumen(ctx, sistema_win.cambiar_volumen(+_PASO_VOLUMEN), "Volumen arriba.")
 
 
 def _bajar_volumen(ctx, m):
-    _tecla(_VK_VOLUME_DOWN, veces=5)
-    ctx.say("Volumen abajo.")
+    from services import sistema_win
+    _decir_volumen(ctx, sistema_win.cambiar_volumen(-_PASO_VOLUMEN), "Volumen abajo.")
 
 
 def _volumen_a(ctx, m):
+    from services import sistema_win
     try:
-        pct = max(0, min(100, int(m.slot("pct", "50"))))
+        pct = int(m.slot("pct", "50"))
     except ValueError:
         pct = 50
-    # Sin dependencias extra: bajar a 0 (50 pulsaciones de -2%) y subir pct/2.
-    _tecla(_VK_VOLUME_DOWN, veces=50)
-    _tecla(_VK_VOLUME_UP, veces=round(pct / 2))
-    ctx.say(f"Volumen al {pct} por ciento.")
+    ctx.say(f"Volumen al {sistema_win.fijar_volumen(pct)} por ciento.")
 
 
 def _cancion_actual(ctx, m):
@@ -166,6 +172,20 @@ def _hwnd_spotify() -> int | None:
     return resultado[0] if resultado else None
 
 
+_RE_MULETILLA_INICIO = re.compile(
+    r"^(?:la\s+|el\s+|una\s+|un\s+)?"
+    r"(?:canci[oó]n|rola|tema|m[uú]sica|pista)\s+(?:de\s+|que\s+se\s+llama\s+|llamada\s+)?"
+)
+_RE_MULETILLA_FIN = re.compile(r"\s+(?:canci[oó]n|rola|tema)$")
+
+
+def _limpiar_query(query: str) -> str:
+    """'la canción bohemian rhapsody' / 'bohemian rhapsody canción' → 'bohemian rhapsody'."""
+    q = _RE_MULETILLA_INICIO.sub("", query.strip())
+    q = _RE_MULETILLA_FIN.sub("", q)
+    return q.strip(" ,.") or query.strip()
+
+
 def _abrir_busqueda_spotify(query: str) -> None:
     encoded = urllib.parse.quote(query)
     os.startfile(f"spotify:search:{encoded}")
@@ -173,10 +193,18 @@ def _abrir_busqueda_spotify(query: str) -> None:
 
 def _intentar_reproducir_primero() -> None:
     """Espera a que Spotify cargue los resultados e intenta reproducir el primero."""
-    time.sleep(2.0)
-    hwnd = _hwnd_spotify()
+    # Si Spotify estaba cerrado tarda varios segundos en abrir: esperar a su
+    # ventana (máx. 12 s) en vez de un sleep fijo que no alcanzaba.
+    hwnd = None
+    fin = time.monotonic() + 12.0
+    while time.monotonic() < fin:
+        hwnd = _hwnd_spotify()
+        if hwnd:
+            break
+        time.sleep(0.3)
     if not hwnd:
         return
+    time.sleep(2.0)  # que termine de cargar los resultados de la búsqueda
     user32 = ctypes.windll.user32
     try:
         user32.SetForegroundWindow(hwnd)
@@ -190,7 +218,7 @@ def _intentar_reproducir_primero() -> None:
 
 
 def _buscar_spotify(ctx, m):
-    query = m.slot("query", "").strip()
+    query = _limpiar_query(m.slot("query", ""))
     if not query:
         ctx.say("¿Qué quieres buscar en Spotify?")
         return
@@ -200,7 +228,7 @@ def _buscar_spotify(ctx, m):
 
 
 def _poner_spotify(ctx, m):
-    query = m.slot("query", "").strip()
+    query = _limpiar_query(m.slot("query", ""))
     if not query:
         ctx.say("¿Qué canción quieres poner en Spotify?")
         return
@@ -211,7 +239,7 @@ def _poner_spotify(ctx, m):
 
 
 def _poner_cancion_artista_spotify(ctx, m):
-    cancion = m.slot("cancion", "").strip()
+    cancion = _limpiar_query(m.slot("cancion", ""))
     artista = m.slot("artista", "").strip()
     if not cancion:
         ctx.say("¿Qué canción quieres poner en Spotify?")
@@ -281,8 +309,10 @@ class SpotifySkill(Skill):
             ),
             IntentSpec(
                 name="musica.subir_volumen", priority=93,
-                matcher=contains_any(("sube el volumen", "sube volumen",
-                                      "más volumen", "mas volumen", "súbele")),
+                matcher=any_of(
+                    contains_any(("sube el volumen", "sube volumen",
+                                  "más volumen", "mas volumen", "súbele", "subele")),
+                    equals_any(("sube", "más fuerte", "mas fuerte", "más alto", "mas alto"))),
                 handler=_subir_volumen,
                 description="Sube el volumen del sistema",
                 aliases=("sube volumen", "sube el volumen"),
@@ -290,8 +320,10 @@ class SpotifySkill(Skill):
             ),
             IntentSpec(
                 name="musica.bajar_volumen", priority=94,
-                matcher=contains_any(("baja el volumen", "baja volumen",
-                                      "menos volumen", "bájale", "bajale")),
+                matcher=any_of(
+                    contains_any(("baja el volumen", "baja volumen",
+                                  "menos volumen", "bájale", "bajale")),
+                    equals_any(("baja", "más bajito", "mas bajito", "más bajo", "mas bajo"))),
                 handler=_bajar_volumen,
                 description="Baja el volumen del sistema",
                 aliases=("baja volumen", "baja el volumen"),
@@ -312,14 +344,18 @@ class SpotifySkill(Skill):
             ),
             IntentSpec(
                 name="musica.reproducir", priority=96,
-                matcher=contains_any(("reproduce música", "reproduce musica",
-                                      "reproduce la música", "reproduce la musica",
-                                      "reproduce spotify", "reproduce en spotify",
-                                      "pon música", "pon musica",
-                                      "pon spotify", "play spotify",
-                                      "reanuda la música", "reanuda la musica",
-                                      "dale play", "continúa la música",
-                                      "continua la musica")),
+                matcher=any_of(
+                    contains_any(("reproduce música", "reproduce musica",
+                                  "reproduce la música", "reproduce la musica",
+                                  "reproduce spotify", "reproduce en spotify",
+                                  "pon música", "pon musica",
+                                  "pon spotify", "play spotify",
+                                  "reanuda la música", "reanuda la musica",
+                                  "dale play", "continúa la música",
+                                  "continua la musica")),
+                    # Formas cortas reales del log de no reconocidos.
+                    equals_any(("reproduce", "play", "reanuda", "reanudar",
+                                "continúa", "continua", "dale play"))),
                 handler=_reproducir,
                 description="Reproduce o reanuda la música",
                 aliases=("reproduce música", "pon música", "reproduce spotify"),
@@ -327,11 +363,18 @@ class SpotifySkill(Skill):
             ),
             IntentSpec(
                 name="musica.siguiente", priority=97,
-                matcher=contains_any(("siguiente canción", "siguiente cancion",
-                                      "salta la canción", "salta la cancion",
-                                      "cambia la canción", "cambia la cancion",
-                                      "siguiente tema", "pasa la canción",
-                                      "pasa la cancion")),
+                matcher=any_of(
+                    contains_any(("siguiente canción", "siguiente cancion",
+                                  "salta la canción", "salta la cancion",
+                                  "cambia la canción", "cambia la cancion",
+                                  "cambia de canción", "cambia de cancion",
+                                  "siguiente tema", "pasa la canción",
+                                  "pasa la cancion", "otra canción", "otra cancion",
+                                  "pon otra")),
+                    # "salta" / "salta la" aparecían en el log de no reconocidos.
+                    equals_any(("salta", "salta la", "sáltala", "saltala",
+                                "siguiente", "la siguiente", "la que sigue",
+                                "cámbiala", "cambiala", "otra", "pásala", "pasala"))),
                 handler=_siguiente,
                 description="Salta a la siguiente canción",
                 aliases=("siguiente canción",),
@@ -339,10 +382,12 @@ class SpotifySkill(Skill):
             ),
             IntentSpec(
                 name="musica.anterior", priority=98,
-                matcher=contains_any(("canción anterior", "cancion anterior",
-                                      "anterior canción", "anterior cancion",
-                                      "regresa la canción", "regresa la cancion",
-                                      "tema anterior")),
+                matcher=any_of(
+                    contains_any(("canción anterior", "cancion anterior",
+                                  "anterior canción", "anterior cancion",
+                                  "regresa la canción", "regresa la cancion",
+                                  "tema anterior")),
+                    equals_any(("anterior", "la anterior", "regrésala", "regresala"))),
                 handler=_anterior,
                 description="Vuelve a la canción anterior",
                 aliases=("canción anterior",),

@@ -1,86 +1,135 @@
-# main.py — Punto de entrada de Lia.
+# main.py — Punto de entrada de Lia (sin interfaz gráfica).
 #
-# Arranca el LiaKernel (arquitectura: EventBus + IntentRouter + CommandRegistry
-# + Skills/Plugins auto-descubiertos) y la GUI (PySide6 + React). El antiguo
-# `Lia.py` (god-object con if/elif) fue eliminado en v5.1.
+# Arranca el LiaKernel (EventBus + IntentRouter + CommandRegistry + Skills/
+# Plugins auto-descubiertos) y un icono ligero en la bandeja de Windows
+# (pystray) para Pausar / Silenciar / Iniciar con Windows / Salir.
+#
+# La GUI PySide6 + React se eliminó (decisión del usuario, 2026-11): Lia se
+# controla por voz; el icono solo da presencia y una salida sin voz.
 import logging
 import os
 import sys
 import threading
+import time
 from logging.handlers import RotatingFileHandler
 
 # Fuerza UTF-8 en la consola. Varios módulos imprimen emojis/acentos; en una
-# consola cp1252 (Windows) eso provocaba UnicodeEncodeError. reconfigure puede
-# no existir si stdout es None (modo windowed) → se ignora con seguridad.
+# consola cp1252 (Windows) eso provocaba UnicodeEncodeError. Con pythonw.exe
+# stdout/stderr son None → se ignora con seguridad.
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8")
     except Exception:
         pass
 
-# Añade src/ al path para que los módulos hagan "from mod_X import ..." y
-# "from core... / from skills..." funcionen tanto en dev como empaquetado.
+# Añade src/ al path para que "from mod_X import ..." y "from core..." funcionen
+# tanto en desarrollo como al arrancar desde el launcher de inicio de Windows.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from paths import DATA_DIR  # noqa: E402
+
+logger = logging.getLogger("lia.main")
+
+# Mutex con nombre: impide dos Lias a la vez (p.ej. la del inicio de Windows y
+# otra lanzada a mano), que se pelearían por el micrófono y hablarían doble.
+_MUTEX_NOMBRE = "Local\\LiaAsistenteVirtual"
+_ERROR_ALREADY_EXISTS = 183
 
 
 def setup_logging():
-    """
-    Configura logging para toda la app. Antes vivía en Lia.py; al cambiar el
-    entry point a main.py se había perdido. Consola + archivo rotatorio en
-    data/lia.log (observabilidad en producción).
-    """
+    """Consola (si existe) + archivo rotatorio en data/lia.log."""
     root = logging.getLogger()
     if root.handlers:
         return
     root.setLevel(logging.INFO)
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", "%H:%M:%S")
 
-    console = logging.StreamHandler()
-    console.setFormatter(fmt)
-    root.addHandler(console)
+    if sys.stderr is not None:  # con pythonw.exe no hay consola
+        console = logging.StreamHandler()
+        console.setFormatter(fmt)
+        root.addHandler(console)
 
     try:
-        data_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
-        os.makedirs(data_dir, exist_ok=True)
-        fh = RotatingFileHandler(os.path.join(data_dir, "lia.log"),
+        fh = RotatingFileHandler(os.path.join(DATA_DIR, "lia.log"),
                                  maxBytes=1_000_000, backupCount=3, encoding="utf-8")
         fh.setFormatter(fmt)
         root.addHandler(fh)
     except Exception as ex:
         logging.getLogger("lia").warning("No se pudo crear el log de archivo: %s", ex)
 
-from PySide6.QtWidgets import QApplication
 
-from core.kernel import LiaKernel
-from mod_gui import LiaMainWindow
+def _adquirir_instancia_unica():
+    """Devuelve el handle del mutex, o None si ya hay otra Lia corriendo."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.CreateMutexW(None, False, _MUTEX_NOMBRE)
+    if kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
+        return None
+    return handle  # se mantiene vivo mientras corre el proceso
+
+
+def _esperar_fin_de_voz(lia, limite: float = 6.0) -> None:
+    """Deja terminar la última frase ("Apagando…") antes de salir."""
+    voz = getattr(lia, "voz", None)
+    if voz is None:
+        return
+    fin = time.monotonic() + limite
+    time.sleep(0.3)  # margen para que la frase entre a la cola
+    while time.monotonic() < fin and voz.ocupado:
+        time.sleep(0.1)
+    try:
+        voz.detener()
+    except Exception:
+        pass
 
 
 def main():
     setup_logging()
 
-    app = QApplication(sys.argv)
-    app.setQuitOnLastWindowClosed(False)
+    mutex = _adquirir_instancia_unica()
+    if mutex is None:
+        logger.info("Lia ya está corriendo; esta instancia se cierra.")
+        return
 
-    print("[MAIN] Iniciando Lia (kernel + skills)...")
+    from core.kernel import LiaKernel
+    from services import startup
 
+    # Si el inicio automático venía de una versión anterior, actualizarlo.
+    startup.migrar_si_hace_falta()
+
+    logger.info("Iniciando Lia (kernel + skills)...")
     try:
         lia = LiaKernel()
-        window = LiaMainWindow(lia)
+    except Exception:
+        logger.exception("No se pudo iniciar Lia")
+        raise
 
-        # Conecta la ventana al bus de eventos para logs/estado en la GUI.
-        lia.set_gui_window(window)
+    tray = None
+    try:
+        from tray import LiaTray
+        tray = LiaTray(lia)
+        tray.run_detached()
+    except Exception as ex:
+        logger.warning("Icono de bandeja no disponible (%s). Lia sigue solo por voz.", ex)
 
-        # Bucle de escucha + detector de aplausos en hilo daemon (no bloquea Qt).
-        threading.Thread(target=lia.run, daemon=True).start()
-
-        print("[MAIN] Lia corriendo en el tray. ¡Listo!")
-        sys.exit(app.exec())
-
-    except Exception as e:
-        print(f"[ERROR] {e}")
-        import traceback
-        traceback.print_exc()
+    logger.info("Lia corriendo. Di 'Lia, ayuda' para ver los comandos.")
+    try:
+        lia.run()  # bloquea hasta "apágate", "Salir" en el icono o Ctrl+C
+    finally:
+        _esperar_fin_de_voz(lia)
+        if tray is not None:
+            tray.stop()
+        logger.info("Lia detenida.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # Con pythonw no hay consola: el traceback queda en data/startup_error.log.
+        import traceback
+        with open(os.path.join(DATA_DIR, "startup_error.log"), "a", encoding="utf-8") as f:
+            f.write(f"Error al iniciar Lia:\n{traceback.format_exc()}\n\n")
+        sys.exit(1)

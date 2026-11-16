@@ -22,7 +22,6 @@ import datetime
 import json
 import logging
 import os
-import sys
 import tempfile
 
 import re
@@ -30,12 +29,11 @@ import re
 from core.intent import IntentSpec
 from core.matchers import contains_any, starts_with
 from core.skill import Skill
+from paths import DATA_DIR
 
 logger = logging.getLogger("lia.skill.macros")
 
-_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_ROOT_DIR = sys._MEIPASS if getattr(sys, "frozen", False) else os.path.dirname(_SRC_DIR)
-_MACROS_FILE = os.path.join(_ROOT_DIR, "data", "lia_macros.json")
+_MACROS_FILE = os.path.join(DATA_DIR, "lia_macros.json")
 
 # Separadores que el usuario puede usar al dictar los comandos de la macro
 _CMD_SEPS = ["; ", ";", " luego ", " después ", " y luego ", " y después "]
@@ -318,6 +316,7 @@ class MacrosSkill(Skill):
             # dispararía. starts_with anclado → sin falsos positivos.
             IntentSpec(
                 name="macros.crear_inline",
+                atomic=True,  # envuelve otros comandos: no dividir por " y "
                 priority=46,
                 matcher=starts_with((
                     "crea una macro que ", "crea una macros que ",
@@ -335,6 +334,7 @@ class MacrosSkill(Skill):
             ),
             IntentSpec(
                 name="macros.crear",
+                atomic=True,  # envuelve otros comandos: no dividir por " y "
                 priority=47,  # ver nota de precedencia en macros.crear_inline
                 matcher=starts_with((
                     "crea macro ", "nueva macro ", "crea una macro ",

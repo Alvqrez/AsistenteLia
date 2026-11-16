@@ -104,12 +104,9 @@ class FileOpsTools:
                 f.write(contenido)
             self.lia.hablar(f"Archivo '{nombre_limpio}' creado en {os.path.basename(ruta_carpeta)}.")
             self.lia.registrar_actividad(f"Creó archivo: {nombre_limpio}")
-            # Abrir en VS Code si está disponible
-            try:
-                subprocess.Popen(["code", ruta_archivo],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except Exception as ex:
-                logger.debug("VS Code no disponible para abrir '%s': %s", ruta_archivo, ex)
+            # Abrir en VS Code si está disponible (services.launcher resuelve Code.exe).
+            from services import launcher
+            launcher.abrir_en_vscode(ruta_archivo)
         except Exception as ex:
             logger.error("Error al crear archivo '%s': %s", ruta_archivo, ex)
             self.lia.hablar("No pude crear el archivo.")

@@ -18,17 +18,14 @@ import datetime
 import json
 import logging
 import os
-import sys
-
 from core.intent import IntentSpec
 from core.matchers import contains_any, equals_any
 from core.skill import Skill
+from paths import DATA_DIR
 
 logger = logging.getLogger("lia.skill.history")
 
-_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_ROOT_DIR = sys._MEIPASS if getattr(sys, "frozen", False) else os.path.dirname(_SRC_DIR)
-_HISTORIAL_PATH = os.path.join(_ROOT_DIR, "data", "lia_historial.json")
+_HISTORIAL_PATH = os.path.join(DATA_DIR, "lia_historial.json")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

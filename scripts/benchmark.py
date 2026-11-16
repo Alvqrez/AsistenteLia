@@ -20,6 +20,7 @@ import sys
 import time
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import _sandbox  # noqa: F401 — aísla data/ y Notas/ en una carpeta temporal
 sys.path.insert(0, os.path.join(_ROOT, "src"))
 
 # Corpus representativo (mezcla de áreas y de frases naturales con cortesía).

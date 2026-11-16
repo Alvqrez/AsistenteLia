@@ -1,25 +1,34 @@
 #!/usr/bin/env python3
 """
-proyecto.py — Acceso rápido al proyecto activo (mod_contexto).
+proyecto.py — Acceso rápido al proyecto ACTIVO (mod_contexto).
 
-"abre mi proyecto actual"      → VS Code en la carpeta del proyecto activo.
-"abre la carpeta del proyecto" → Explorador en esa carpeta.
+"abre mi proyecto" / "abre el proyecto actual"  → Explorador en su carpeta.
+"abre mi proyecto en vs code"                   → VS Code.
+"abre la carpeta del proyecto"                  → Explorador.
 
 Prioridad 205: antes de ws.abrir_proyecto (210), que interpretaría
 "abre el proyecto actual" como un proyecto literalmente llamado "actual".
+El matcher está ANCLADO al texto completo: antes era una subcadena y
+"abre mi proyecto vexa" abría el proyecto activo en vez de Vexa.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import subprocess
 
 from core.intent import IntentSpec
-from core.matchers import contains_any
+from core.matchers import contains_any, regex
 from core.skill import Skill
+from services import launcher
 
 logger = logging.getLogger("lia.plugin.proyecto")
+
+_RE_PROYECTO_ACTUAL = (
+    r"^(?:abre|abrir)\s+(?:el|mi)\s+proyecto(?:\s+actual)?"
+    r"(?:\s+(?:en|con)\s+(?:el\s+)?(?P<editor>vs\s*code|vscode|visual(?:\s+studio)?(?:\s+code)?"
+    r"|code|el\s+editor|el\s+visual))?$"
+)
 
 
 def _ruta_activa(ctx):
@@ -30,17 +39,19 @@ def _ruta_activa(ctx):
 
 
 def _abrir_proyecto_actual(ctx, m):
+    en_vscode = bool(m.slot("editor"))
     activo = _ruta_activa(ctx)
     if activo is None:
         ctx.ask("No hay proyecto activo. ¿Cuál quieres abrir?",
-                lambda r: ctx.contexto.abrir_proyecto(r))
+                lambda r: ctx.contexto.abrir_proyecto(r, en_vscode=en_vscode))
         return
-    try:
-        subprocess.Popen(["code", activo["ruta"]], shell=True)
+    if en_vscode and launcher.abrir_en_vscode(activo["ruta"]):
         ctx.say(f"Abriendo {activo['nombre']} en VS Code.")
-    except Exception:
-        os.startfile(activo["ruta"])
+    elif launcher.abrir_en_explorador(activo["ruta"]):
         ctx.say(f"Abriendo la carpeta de {activo['nombre']}.")
+    else:
+        ctx.say("No pude abrir el proyecto.")
+        return
     ctx.registrar_actividad(f"Abrió proyecto actual: {activo['nombre']}")
 
 
@@ -50,7 +61,7 @@ def _abrir_carpeta_proyecto(ctx, m):
         ctx.ask("No hay proyecto activo. ¿Cuál proyecto busco?",
                 lambda r: ctx.contexto.abrir_proyecto(r))
         return
-    os.startfile(activo["ruta"])
+    launcher.abrir_en_explorador(activo["ruta"])
     ctx.say(f"Abriendo la carpeta de {activo['nombre']}.")
     ctx.registrar_actividad(f"Abrió carpeta del proyecto {activo['nombre']}")
 
@@ -63,12 +74,11 @@ class ProyectoActualSkill(Skill):
         return [
             IntentSpec(
                 name="dev.proyecto_actual", priority=205,
-                matcher=contains_any(("abre mi proyecto actual", "abre el proyecto actual",
-                                      "abre mi proyecto", "proyecto en vscode")),
+                matcher=regex(_RE_PROYECTO_ACTUAL),
                 handler=_abrir_proyecto_actual,
-                description="Abre el proyecto activo en VS Code",
+                description="Abre el proyecto activo (añade 'en vs code' para el editor)",
                 aliases=("abre mi proyecto actual",),
-                examples=("abre mi proyecto actual",),
+                examples=("abre mi proyecto actual", "abre mi proyecto en vs code"),
             ),
             IntentSpec(
                 name="dev.carpeta_proyecto", priority=206,

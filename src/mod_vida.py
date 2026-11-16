@@ -7,13 +7,11 @@ import re
 import datetime
 import tempfile
 import time
+from paths import DATA_DIR
 
 logger = logging.getLogger("lia.vida")
 
-_SRC_DIR   = os.path.dirname(os.path.abspath(__file__))
-_ROOT_DIR  = os.path.dirname(_SRC_DIR)
-_DATA_DIR  = os.path.join(_ROOT_DIR, "data")
-os.makedirs(_DATA_DIR, exist_ok=True)
+_DATA_DIR  = DATA_DIR  # ver paths.py (LIA_DATA_DIR)
 _DEFAULT_NOTAS_DIR = os.path.join(os.path.expanduser("~"), "Documents", "Notas")
 VIDA_JSON_PATH     = os.path.join(_DATA_DIR, "lia_vida.json")
 

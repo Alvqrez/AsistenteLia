@@ -223,11 +223,9 @@ class DevTools:
 
             if proc2.returncode == 0:
                 self.lia.hablar(f"Listo. Proyecto React '{nombre_limpio}' creado correctamente.")
-                try:
-                    subprocess.Popen(["code", ruta_destino])
+                from services import launcher
+                if launcher.abrir_en_vscode(ruta_destino):
                     self.lia.hablar("Lo abrí en VS Code.")
-                except Exception as ex:
-                    logger.debug("No se pudo abrir VS Code tras crear proyecto: %s", ex)
                 self.lia.registrar_actividad(f"Creó proyecto React: {nombre_limpio}")
             else:
                 self.lia.hablar("Proyecto creado pero falló la instalación de dependencias. Ejecuta npm install manualmente.")
@@ -251,12 +249,11 @@ class DevTools:
         self.lia.sistema.open_url("https://developer.mozilla.org/", "MDN Web Docs")
 
     def abrir_vscode(self, carpeta: Optional[str] = None):
-        if carpeta and os.path.exists(carpeta):
-            try:
-                subprocess.Popen(["code", carpeta])
-                self.lia.hablar(f"Abriendo VS Code con {os.path.basename(carpeta)}.")
-                self.lia.registrar_actividad(f"Abrió VS Code: {carpeta}")
-                return
-            except Exception as ex:
-                print(f"Error VS Code: {ex}")
+        # services.launcher resuelve Code.exe: Popen(["code", ...]) sin shell
+        # fallaba siempre en Windows (code es un .cmd).
+        from services import launcher
+        if carpeta and os.path.exists(carpeta) and launcher.abrir_en_vscode(carpeta):
+            self.lia.hablar(f"Abriendo VS Code con {os.path.basename(carpeta)}.")
+            self.lia.registrar_actividad(f"Abrió VS Code: {carpeta}")
+            return
         self.lia.sistema.open_application("vscode")

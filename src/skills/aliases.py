@@ -153,6 +153,7 @@ class AliasesSkill(Skill):
         return [
             IntentSpec(
                 name="aliases.crear",
+                atomic=True,  # envuelve otros comandos: no dividir por " y "
                 # Precedencia alta deliberada: es un meta-comando que ENVUELVE
                 # otro comando ("crea alias X para abre el proyecto Y"). Si se
                 # evaluara después de los verbos genéricos (apps.abrir,

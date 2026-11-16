@@ -13,10 +13,12 @@ Uso:  python scripts/smoke_router.py
 import os
 import sys
 
+import _sandbox  # noqa: F401 — aísla data/ y Notas/ en una carpeta temporal
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.context import AssistantContext
 from core.event_bus import EventBus
+from core.normalizer import normalize
 from core.router import IntentRouter
 from core.skill import SkillRegistry
 
@@ -59,7 +61,104 @@ CASOS = [
     ("youtube lofi", "internet.youtube"),
     ("mi ip", "internet.ip"),
     ("noticias", "internet.noticias"),
-    ("buenos días", "internet.rutina"),
+    # Saludo simple vs rutina mañanera (el saludo ya NO dispara la rutina)
+    ("buenos días", "control.saludo"),
+    ("buen día", "control.saludo"),
+    ("buenas tardes", "control.saludo"),
+    ("buenas noches", "control.saludo"),
+    ("hola", "control.saludo"),
+    ("hola lia", "control.saludo"),
+    ("oye buenos días", "control.saludo"),
+    ("rutina mañanera", "internet.rutina"),
+    ("rutina de la mañana", "internet.rutina"),
+    ("inicia la rutina", "internet.rutina"),
+    ("empecemos el día", "internet.rutina"),
+    ("inicio", "internet.rutina"),
+    ("anota revisar la rutina de ejercicio", "tasks.anotar"),   # no secuestrar
+    ("buenos días abre spotify", "apps.abrir"),                 # saludo + orden
+    # Formas cortas y variantes reales (log de no reconocidos)
+    ("abre", "apps.abrir"),
+    ("reproduce", "musica.reproducir"),
+    ("salta", "musica.siguiente"),
+    ("salta la", "musica.siguiente"),
+    ("otra canción", "musica.siguiente"),
+    ("baja", "musica.bajar_volumen"),
+    ("súbele", "musica.subir_volumen"),
+    ("comando", "control.ayuda"),
+    ("abre spotify por favor", "apps.abrir"),
+    ("oye, abre spotify", "apps.abrir"),
+    ("ábreme discord", "apps.abrir"),
+    ("quiero escuchar bohemian rhapsody en spotify", "musica.spotify_poner"),
+    ("pon lofi en youtube", "internet.youtube"),
+    ("busca tutoriales de python en youtube", "internet.youtube"),
+    # Números con palabras (el normalizador los pasa a dígitos)
+    ("volumen al cincuenta", "musica.volumen_a"),
+    ("recuérdame en cinco minutos llamar a ana", "rem.minutos"),
+    ("recuérdame sacar la ropa en dos horas", "rem.minutos"),
+    ("recuérdame en media hora revisar el horno", "rem.minutos"),
+    ("recuérdame pasado mañana pagar la luz", "rem.fecha"),
+    ("pomodoro de veinte minutos", "prod.pomodoro"),
+    # Proyectos y archivos
+    ("abre proyecto vexa", "ws.abrir_proyecto"),
+    ("abre el proyecto sistema rca", "ws.abrir_proyecto"),
+    ("abre mi proyecto nodo", "ws.abrir_proyecto"),               # antes: proyecto ACTIVO
+    ("abre el proyecto de tech week prep", "ws.abrir_proyecto"),
+    ("abre proyecto vexa en vs code", "ws.abrir_proyecto"),
+    ("abre el proyecto ruver en visual studio code", "ws.abrir_proyecto"),
+    ("abre mi proyecto", "dev.proyecto_actual"),
+    ("abre mi proyecto en vs code", "dev.proyecto_actual"),
+    ("abre vscode en vexa", "dev.vscode_en"),
+    ("qué proyectos tengo", "ws.listar_proyectos"),
+    ("busca mi curp en mi computadora", "files.buscar_pc"),
+    ("busca curp en el buscador de windows", "files.buscar_pc"),    # antes: Google
+    ("busca el archivo del reporte", "files.buscar_pc"),
+    ("dónde está mi curp", "files.buscar_pc"),
+    ("abre el archivo de la curp", "files.abrir_archivo"),
+    ("abre mi documento de la tesis", "files.abrir_archivo"),
+    ("abre la carpeta proyectos", "files.abrir_carpeta"),
+    ("busca recetas de pasta en google", "files.buscar"),          # web sigue igual
+    # Controles de Windows
+    ("toma una captura", "sistema.captura"),
+    ("brillo al sesenta", "sistema.brillo_a"),
+    ("pon el brillo al treinta", "sistema.brillo_a"),          # colisión con apps.abrir ("pon ")
+    ("sube el brillo", "sistema.brillo_subir"),
+    ("mutea", "sistema.sonido_off"),                           # colisión con control.silencio ("mute")
+    ("activa el sonido", "sistema.sonido_on"),
+    ("silencio", "control.silencio"),                          # sigue silenciando la VOZ de Lia
+    ("vacía la papelera", "sistema.papelera"),
+    ("cuánta batería me queda", "sistema.bateria"),
+    ("modo no molestar", "sistema.no_molestar_on"),
+    ("desactiva no molestar", "sistema.no_molestar_off"),     # "desactiva" contiene "activa"
+    ("discord", "apps.abrir_por_nombre"),                      # antes: espacio en disco
+    ("calculadora", "apps.abrir_por_nombre"),                  # antes: "no entendí"
+    ("hora", "prod.hora"),
+    ("tareas", "tasks.pendientes"),
+    ("qué tengo hoy", "prod.agenda_dia"),
+    ("qué dijiste", "control.repetir_respuesta"),
+    ("mande", "control.repetir_respuesta"),
+    ("recuérdame todos los lunes a las ocho sacar la basura", "rem.fecha"),
+    ("borra el recordatorio de la basura", "rem.borrar"),
+    # Alarmas y recordatorios con cualquier verbo (antes "pon una alarma" → apps.abrir)
+    ("pon una alarma a las 9:30 pm", "alarma.crear"),
+    ("ponme una alarma para mañana a las seis", "alarma.crear"),
+    ("programa una alarma a las ocho y media", "alarma.crear"),
+    ("despiértame a las siete", "alarma.crear"),
+    ("necesito que me despiertes a las 5 de la madrugada", "alarma.crear"),
+    ("alarma a las 6", "alarma.crear"),
+    ("pon un recordatorio a las 6:45 de la tarde", "rem.crear"),
+    ("crea un recordatorio a las 5 para llamar a mamá", "rem.crear"),
+    ("agrega un recordatorio el viernes a las 10 junta", "rem.crear"),   # antes tasks.anotar
+    ("avísame a las 4 que salga", "rem.crear"),
+    ("apaga la alarma", "alarma.quitar"),
+    ("quita la alarma de las 7", "alarma.quitar"),
+    ("mis alarmas", "alarma.listar"),
+    ("pospón la alarma", "alarma.posponer"),
+    ("abre alarmas y reloj", "apps.abrir"),          # la app de Windows sigue abriéndose
+    # Motor de voz
+    ("usa voz offline", "control.voz_offline"),
+    ("activa voz offline", "control.voz_offline"),             # colisión con control.habla
+    ("usa voz online", "control.voz_online"),
+    ("voz de edge", "control.voz_online"),
     ("git status", "dev.git_status"),
     ("git push", "dev.git_push"),
     ("nueva rama feature", "dev.nueva_rama"),
@@ -83,7 +182,9 @@ CASOS = [
     ("cierra todo lo que abriste", "ws.abortar"),            # colisión con cerrar_todo
     ("gracias", "control.gracias"),
     ("comandos", "control.ayuda"),
-    ("dashboard", "control.dashboard"),
+    ("inicia con windows", "control.inicio_windows_on"),
+    ("desactiva el inicio con windows", "control.inicio_windows_off"),  # "desactiva" contiene "activa"
+    ("no inicies con windows", "control.inicio_windows_off"),
     ("silencio", "control.silencio"),
     ("pausate", "control.pausa"),
     ("ya regresé", "control.reactivar"),
@@ -170,7 +271,7 @@ CASOS = [
 
 fallos = 0
 for frase, esperado in CASOS:
-    m = router.match(frase.lower().strip())
+    m = router.match(normalize(frase))  # mismo pipeline que handle_text
     got = m.spec.name if m else "<sin match>"
     estado = "OK " if got == esperado else "FAIL"
     if got != esperado:

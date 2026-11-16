@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 
 from core.intent import IntentSpec
+from hablado import hora_hablada
 from core.matchers import contains_any
 from core.skill import Skill
 from plugins.universidad.examenes import examenes_proximos
@@ -55,7 +56,9 @@ def _agenda_dia(ctx, m):
 
     partes = []
     if recs:
-        msgs = ", ".join(r.get("mensaje", "") for r in recs[:3])
+        recs = sorted(recs, key=lambda r: r.get("hora", "09:00"))
+        msgs = "; ".join(f"a {hora_hablada(r.get('hora', '09:00'))}, {r.get('mensaje') or 'alarma'}"
+                         for r in recs[:4])
         partes.append(f"para hoy tienes {len(recs)} recordatorio{'s' if len(recs) != 1 else ''}: {msgs}")
     if examenes:
         materia, _, dias = examenes[0]
@@ -65,9 +68,14 @@ def _agenda_dia(ctx, m):
         top = ", ".join(pendientes[:3])
         partes.append(f"tienes {len(pendientes)} pendiente{'s' if len(pendientes) != 1 else ''}; los primeros: {top}")
     if metas:
-        partes.append(f"y {len(metas)} meta{'s' if len(metas) != 1 else ''} activa{'s' if len(metas) != 1 else ''}")
+        partes.append(f"y {len(metas)} meta{'s' if len(metas) != 1 else ''} activa{'s' if len(metas) != 1 else ''}"
+                      if len(partes) else
+                      f"tienes {len(metas)} meta{'s' if len(metas) != 1 else ''} activa{'s' if len(metas) != 1 else ''}")
 
-    ctx.say("Tu agenda: " + ". ".join(partes) + ".")
+    # Una frase por bloque: el TTS hace pausas naturales y "¿qué dijiste?"
+    # repite la agenda completa (misma ráfaga).
+    for parte in partes:
+        ctx.say(parte[0].upper() + parte[1:] + ".")
     ctx.registrar_actividad("Consultó la agenda del día")
 
 
@@ -113,11 +121,16 @@ class AgendaSkill(Skill):
                                       "agéndame el día", "agendame el dia",
                                       "plan del día", "plan del dia",
                                       "cómo viene mi día", "como viene mi dia",
-                                      "organiza mi día", "organiza mi dia")),
+                                      "organiza mi día", "organiza mi dia",
+                                      "qué tengo hoy", "que tengo hoy",
+                                      "qué tengo para hoy", "que tengo para hoy",
+                                      "qué me toca hoy", "que me toca hoy",
+                                      "qué hay para hoy", "que hay para hoy",
+                                      "cómo está mi día", "como esta mi dia")),
                 handler=_agenda_dia,
-                description="Resume tu día: recordatorios, exámenes, pendientes y metas",
-                aliases=("agenda mi día", "plan del día"),
-                examples=("agenda mi día",),
+                description="Resume tu día: recordatorios (con hora), exámenes, pendientes y metas",
+                aliases=("qué tengo hoy", "agenda mi día", "plan del día"),
+                examples=("¿qué tengo hoy?", "agenda mi día"),
             ),
             IntentSpec(
                 name="prod.prioridad", priority=283,

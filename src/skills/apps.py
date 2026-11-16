@@ -14,7 +14,7 @@ import re
 import webbrowser
 
 from core.intent import IntentSpec
-from core.matchers import after_trigger, contains_any, without
+from core.matchers import after_trigger, any_of, contains_any, equals_any, without
 from core.skill import Skill
 
 logger = logging.getLogger("lia.skill.apps")
@@ -89,7 +89,56 @@ def _abrir(ctx, match):
         ctx.registrar_actividad(f"Abrió web {app}")
         return
 
-    ctx.sistema.open_application(app)
+    ctx.sistema.open_application(app, al_no_encontrar=lambda n: _proyecto_o_archivo(ctx, n))
+
+
+def _proyecto_o_archivo(ctx, nombre: str) -> bool:
+    """
+    "abre vexa" / "abre mi curp": no es una app ni una web → ¿es uno de tus
+    proyectos? ¿un archivo? Solo se llega aquí si todo lo demás falló.
+    """
+    from services.proyectos import ProjectLocator
+    if ProjectLocator(ctx.config).resolver(nombre).ruta:
+        ctx.contexto.abrir_proyecto(nombre)
+        return True
+    from skills.files import abrir_archivo_por_nombre, buscar_en_pc
+    if abrir_archivo_por_nombre(ctx, nombre, avisar_si_no=False):
+        return True
+    if nombre.strip().lower().startswith(("mi ", "mis ")):
+        # "abre mi curp": casi seguro es un archivo personal, no una app.
+        from services.file_search import limpiar_consulta
+        termino = limpiar_consulta(nombre)
+
+        def _resp(r: str) -> None:
+            if any(w in r.lower() for w in ("sí", "si", "claro", "dale", "ok", "busca")):
+                buscar_en_pc(ctx, termino)
+            else:
+                ctx.say("Va, no lo busco.")
+
+        ctx.ask(f"No encontré {termino} en tus carpetas. ¿Lo busco en toda tu computadora?", _resp)
+        return True
+    return False
+
+
+def _nombres_conocidos() -> frozenset:
+    from mod_sistema import SystemTools
+    nombres = set(SystemTools.APP_MAP) | set(SystemTools.WEB_MAP)
+    return frozenset(n for n in nombres if len(n) >= 3)  # "x" sola abriría Twitter
+
+
+_NOMBRES_APP = None
+
+
+def _match_nombre_app(cmd: str):
+    global _NOMBRES_APP
+    if _NOMBRES_APP is None:
+        _NOMBRES_APP = _nombres_conocidos()
+    texto = cmd.strip()
+    return {"resto": texto} if texto in _NOMBRES_APP else None
+
+
+def _abrir_por_nombre(ctx, match):
+    _abrir(ctx, match)
 
 
 def _cerrar_app(ctx, match):
@@ -102,14 +151,10 @@ def _cerrar_app(ctx, match):
 
 
 def _cerrar_todo(ctx, match):
-    # Acción destructiva (taskkill /f puede perder trabajo sin guardar): confirmar.
-    def _confirm(r):
-        if any(w in r.lower() for w in ("sí", "si", "claro", "confirmo", "dale",
-                                        "hazlo", "ok", "okay", "adelante", "cierra")):
-            ctx.sistema.cerrar_todo()
-        else:
-            ctx.say("Listo, no cierro nada.")
-    ctx.ask("Voy a cerrar navegadores y apps. ¿Confirmas? Di sí.", _confirm)
+    # Sin confirmación (decisión del usuario, 2026-11): solo cierra una lista
+    # fija de apps de usuario (mod_sistema.cerrar_todo), nunca a Lia ni a
+    # Windows. La confirmación queda para lo que apaga la PC o borra datos.
+    ctx.sistema.cerrar_todo()
 
 
 class AppsSkill(Skill):
@@ -120,9 +165,17 @@ class AppsSkill(Skill):
         return [
             IntentSpec(
                 name="apps.abrir", priority=270,
-                matcher=after_trigger(("abre ", "abrir ", "lanza ", "lanzar ",
+                # " en youtube" se cede a internet.youtube (420): "pon lofi en
+                # youtube" es una búsqueda, no abrir una app llamada "lofi…".
+                matcher=any_of(
+                    without(
+                        after_trigger(("abre ", "abrir ", "lanza ", "lanzar ",
                                        "inicia ", "arranca ", "arrancar ",
                                        "pon ", "ponme ")),
+                        (" en youtube",)),
+                    # "abre" a secas (3 veces en el log de no reconocidos) →
+                    # el handler pregunta qué abrir.
+                    equals_any(("abre", "abrir", "ábreme", "abreme", "lanza"))),
                 handler=_abrir,
                 description="Abre una aplicación o sitio web",
                 aliases=("abre spotify",),
@@ -149,8 +202,19 @@ class AppsSkill(Skill):
                 name="apps.cerrar_todo", priority=280,
                 matcher=contains_any(("cierra todo", "cerrar todo", "ciérralo todo")),
                 handler=_cerrar_todo,
-                description="Cierra navegadores y apps abiertas (pide confirmación)",
+                description="Cierra navegadores y apps abiertas (Spotify, Discord, VS Code…)",
                 aliases=("cierra todo",),
                 examples=("cierra todo",),
+            ),
+            # "Lia, spotify" / "Lia, whatsapp": el nombre de una app o web
+            # conocida, sola, se interpreta como "abre X". Prioridad 990: solo
+            # atrapa lo que ningún otro comando reconoció.
+            IntentSpec(
+                name="apps.abrir_por_nombre", priority=990,
+                matcher=_match_nombre_app,
+                handler=_abrir_por_nombre,
+                description="Decir solo el nombre de una app la abre",
+                aliases=("spotify",),
+                examples=("spotify", "whatsapp", "discord"),
             ),
         ]

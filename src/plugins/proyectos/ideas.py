@@ -11,19 +11,17 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
 import tempfile
 from datetime import date
 
 from core.intent import IntentSpec
 from core.matchers import after_trigger, contains_any
 from core.skill import Skill
+from paths import DATA_DIR
 
 logger = logging.getLogger("lia.plugin.ideas")
 
-_SRC_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_ROOT_DIR = sys._MEIPASS if getattr(sys, "frozen", False) else os.path.dirname(_SRC_DIR)
-IDEAS_PATH = os.path.join(_ROOT_DIR, "data", "lia_ideas.json")
+IDEAS_PATH = os.path.join(DATA_DIR, "lia_ideas.json")
 
 
 def _cargar() -> list:

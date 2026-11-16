@@ -41,6 +41,7 @@ htmlcov/
 # IDEs
 .vscode/
 .idea/
+.claude/
 .vscode-profile/
 *.swp
 *.swo
@@ -67,6 +68,9 @@ lia.log
 data/*.json
 data/unrecognized_commands.txt
 data/*.bak
+data/tts_cache/
+# Se regenera en cada arranque (catálogo de comandos para "Ver comandos")
+data/lia_comandos.txt
 lia_config.json
 lia_historial.json
 lia_audio_profile.json
@@ -74,6 +78,11 @@ lia_modos.json
 lia_scheduler.json
 _lia_startup_wrapper.py
 *.spec
+
+# Voces offline Piper (~63 MB): se bajan con scripts/descargar_voz.py
+assets/voices/*.onnx
+assets/voices/*.onnx.json
+assets/voices/*.part
 
 # Build & Distribution
 *.exe

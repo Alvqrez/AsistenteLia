@@ -6,6 +6,8 @@ import datetime
 import logging
 import re
 
+from hablado import frase_fecha, frase_hora
+
 logger = logging.getLogger("lia.productividad")
 
 try:
@@ -34,10 +36,6 @@ _OPERADORES = {
     "entre":    "/", "dividido":  "/", "sobre":     "/",
 }
 
-_DIAS = ["lunes", "martes", "miercoles", "jueves",
-         "viernes", "sabado", "domingo"]
-_MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio",
-          "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 
 
 _TASAS_FALLBACK = {
@@ -91,22 +89,14 @@ class ProductividadTools:
 
     # ----- Hora y fecha -----
     def decir_hora(self):
-        ahora = datetime.datetime.now()
-        h12 = ahora.strftime("%I:%M").lstrip("0") or "12:00"
-        if ahora.hour < 12:
-            ampm = "de la maniana"
-        elif ahora.hour < 19:
-            ampm = "de la tarde"
-        else:
-            ampm = "de la noche"
-        self.lia.hablar(f"Son las {h12} {ampm}, {self.persona.nombre}.")
+        hora = frase_hora(datetime.datetime.now())
+        verbo = "Es" if hora.startswith("la ") else "Son"
+        self.lia.hablar(f"{verbo} {hora}, {self.persona.nombre}.")
 
     def decir_fecha(self):
         ahora = datetime.datetime.now()
-        dia_sem = _DIAS[ahora.weekday()]
-        mes = _MESES[ahora.month - 1]
         self.lia.hablar(
-            f"Hoy es {dia_sem} {ahora.day} de {mes} de {ahora.year}, "
+            f"Hoy es {frase_fecha(ahora)} de {ahora.year}, "
             f"{self.persona.nombre}."
         )
 
@@ -150,7 +140,7 @@ class ProductividadTools:
             self.lia.registrar_actividad(f"Calculo {expr} = {resultado_str}")
             return True
         except ZeroDivisionError:
-            self.lia.hablar("Division entre cero. Mala idea.")
+            self.lia.hablar("División entre cero. Mala idea.")
             return True
         except Exception as ex:
             logger.debug("calcular() fallo: %s", ex)
@@ -231,7 +221,7 @@ class ProductividadTools:
             r = (cant - 32) * 5 / 9
             self.lia.hablar(f"{cant:g} Fahrenheit son {r:.1f} Celsius.")
         else:
-            self.lia.hablar("No entendi la conversion de temperatura.")
+            self.lia.hablar("No entendí la conversión de temperatura.")
 
     def _convertir_moneda(self, cant, origen_txt, destino_txt):
         def detectar(t):

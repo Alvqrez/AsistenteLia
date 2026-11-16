@@ -2,6 +2,7 @@
 
 import threading
 import platform
+import time
 
 _OS = platform.system()
 
@@ -65,3 +66,10 @@ def sonido_apagado():
 
 def sonido_abortado():
     _en_hilo([(220, 90), (160, 110)])
+
+
+def sonido_alarma():
+    """Un ciclo de alarma (bloqueante, ~0.8 s): cuatro pitidos rápidos y agudos."""
+    for _ in range(4):
+        _beep(988, 120)
+        time.sleep(0.07)

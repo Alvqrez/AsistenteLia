@@ -198,6 +198,8 @@ class SystemTools:
         # OneDrive / Notas
         "onedrive":         os.path.expandvars("%OneDrive%"),
         "notas":            os.path.join(os.path.expanduser("~"), "Documents", "Notas"),
+        "proyectos":        os.path.join(os.path.expanduser("~"), "Documents", "Proyectos"),
+        "mis proyectos":    os.path.join(os.path.expanduser("~"), "Documents", "Proyectos"),
         # Raíz de usuario
         "usuario":          os.path.expanduser("~"),
         "mi pc":            os.path.expanduser("~"),
@@ -284,8 +286,13 @@ class SystemTools:
             self.lia.hablar(f"No tenía la URL de {nombre}, {self.lia.persona.nombre}. Lo busqué en Google.")
             self.lia.registrar_actividad(f"Buscó web: {nombre}")
 
-    def open_application(self, nombre: str, silent: bool = False):
-        """Abre una aplicación. silent=True suprime los mensajes de voz (útil en modos)."""
+    def open_application(self, nombre: str, silent: bool = False, al_no_encontrar=None):
+        """
+        Abre una aplicación. silent=True suprime los mensajes de voz (útil en modos).
+        al_no_encontrar(nombre) -> bool: último intento antes de rendirse (p.ej.
+        abrir un proyecto o un archivo con ese nombre); si devuelve True, se da
+        por atendido.
+        """
         nombre_limpio = nombre.lower().strip()
         if not nombre_limpio:
             if not silent:
@@ -355,6 +362,13 @@ class SystemTools:
             if hasattr(self.lia, "contexto"):
                 self.lia.contexto.registrar_apertura_url(url_conocida)
             return
+
+        if al_no_encontrar is not None:
+            try:
+                if al_no_encontrar(nombre):
+                    return
+            except Exception as ex:
+                logger.warning("Fallback de '%s' falló: %s", nombre, ex)
 
         if not silent:
             self.lia.hablar(self.lia.persona.app_no_encontrada(nombre))

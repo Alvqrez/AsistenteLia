@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 
 from core.intent import IntentSpec
-from core.matchers import contains_any, first_number
+from core.matchers import contains_any, first_number, without
 from core.skill import Skill
 
 logger = logging.getLogger("lia.skill.productividad")
@@ -64,8 +64,10 @@ class ProductivitySkill(Skill):
                        aliases=("qué fecha es hoy",),
                        examples=("qué fecha es hoy",)),
             IntentSpec(name="prod.calcular", priority=720,
-                       matcher=contains_any(("cuánto es", "cuanto es", "calcula",
-                                             "resultado de", "cuánto son", "cuanto son")),
+                       # "calculadora" contiene "calcula": se cede a abrir la app.
+                       matcher=without(contains_any(("cuánto es", "cuanto es", "calcula",
+                                                     "resultado de", "cuánto son", "cuanto son")),
+                                       ("calculadora",)),
                        handler=_calcular,
                        description="Resuelve operaciones matemáticas habladas",
                        aliases=("cuánto es 12 por 8",),
