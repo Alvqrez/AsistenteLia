@@ -17,32 +17,20 @@ import os
 import threading
 
 from core.event_bus import Event
-from paths import DATA_DIR
+from paths import ASSETS_DIR, DATA_DIR
 from services import startup
 
 logger = logging.getLogger("lia.tray")
 
-_COLOR_ACTIVA = (56, 189, 248)    # cian
-_COLOR_PAUSADA = (120, 128, 140)  # gris
+_LOGO_DIR = os.path.join(ASSETS_DIR, "logo")
 
 
-def _dibujar_icono(color):
-    """Círculo con una 'L', dibujado en tiempo de ejecución (sin archivos)."""
-    from PIL import Image, ImageDraw, ImageFont
+def _cargar_icono(nombre: str):
+    """Logo de Lia (assets/logo). Los .svg de esa carpeta son los originales."""
+    from PIL import Image
 
-    tam = 64
-    img = Image.new("RGBA", (tam, tam), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.ellipse((2, 2, tam - 2, tam - 2), fill=color + (255,))
-    try:
-        fuente = ImageFont.truetype("segoeuib.ttf", 40)
-    except Exception:
-        fuente = ImageFont.load_default()
-    caja = d.textbbox((0, 0), "L", font=fuente)
-    x = (tam - (caja[2] - caja[0])) / 2 - caja[0]
-    y = (tam - (caja[3] - caja[1])) / 2 - caja[1]
-    d.text((x, y), "L", font=fuente, fill=(5, 8, 16, 255))
-    return img
+    with Image.open(os.path.join(_LOGO_DIR, nombre)) as ico:
+        return ico.convert("RGBA")
 
 
 class LiaTray:
@@ -53,8 +41,8 @@ class LiaTray:
         self._pystray = pystray
         self._estado = "activa"
         self._iconos = {
-            "activa": _dibujar_icono(_COLOR_ACTIVA),
-            "pausada": _dibujar_icono(_COLOR_PAUSADA),
+            "activa": _cargar_icono("lia.ico"),
+            "pausada": _cargar_icono("lia_pausada.ico"),
         }
         Item, Menu = pystray.MenuItem, pystray.Menu
         menu = Menu(
