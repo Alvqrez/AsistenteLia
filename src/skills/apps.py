@@ -15,6 +15,7 @@ import webbrowser
 
 from core.intent import IntentSpec
 from core.matchers import after_trigger, any_of, contains_any, equals_any, without
+from core.respuestas import es_afirmativo
 from core.skill import Skill
 
 logger = logging.getLogger("lia.skill.apps")
@@ -110,7 +111,7 @@ def _proyecto_o_archivo(ctx, nombre: str) -> bool:
         termino = limpiar_consulta(nombre)
 
         def _resp(r: str) -> None:
-            if any(w in r.lower() for w in ("sí", "si", "claro", "dale", "ok", "busca")):
+            if es_afirmativo(r, extra=("busca", "buscalo", "buscala")):
                 buscar_en_pc(ctx, termino)
             else:
                 ctx.say("Va, no lo busco.")

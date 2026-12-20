@@ -17,6 +17,11 @@ Casos de uso:
   • GitHub Actions, Flutter hot-reload, cualquier herramienta externa.
   • Automatizaciones desde AutoHotkey, PowerShell, batch, etc.
 
+Seguridad: escuchar en 127.0.0.1 NO basta, porque cualquier página abierta en el
+navegador puede mandar peticiones a localhost. Se rechaza (403) todo lo que venga
+de un navegador (cabeceras Origin / Sec-Fetch-*) y todo Host que no sea local
+(DNS rebinding). curl, PowerShell y scripts no envían esas cabeceras.
+
 El puerto por defecto es 7845, configurable con "webhook_port" en lia_config.json.
 Se inicia como hilo daemon: se cierra solo cuando el proceso principal termina.
 """
@@ -31,31 +36,51 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 logger = logging.getLogger("lia.webhook")
 
 _LIA_VERSION = "5.1"
+_HOSTS_LOCALES = ("127.0.0.1", "localhost")
+_MAX_BODY = 64 * 1024
 
 
 class _Handler(BaseHTTPRequestHandler):
     """Handler sin estado — usa `_Handler.kernel` como referencia compartida."""
     kernel = None
 
+    def _permitido(self) -> bool:
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
+        navegador = any(k.lower() == "origin" or k.lower().startswith("sec-fetch-")
+                        for k in self.headers.keys())
+        if host in _HOSTS_LOCALES and not navegador:
+            return True
+        logger.warning("Webhook: petición rechazada (Host=%r, Origin=%r).",
+                       self.headers.get("Host"), self.headers.get("Origin"))
+        self.close_connection = True
+        self._respond(403, {"error": "solo se aceptan programas de este equipo"})
+        return False
+
     # ── POST ──────────────────────────────────────────────────────────────────
     def do_POST(self) -> None:
+        if not self._permitido():
+            return
         if self.path != "/command":
             self._respond(404, {"error": "endpoint no encontrado"})
             return
 
-        length = int(self.headers.get("Content-Length", 0))
-        if length == 0:
-            self._respond(400, {"error": "body vacío"})
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if not 0 < length <= _MAX_BODY:
+            self._respond(400, {"error": "body vacío o demasiado grande"})
             return
 
         try:
             body = self.rfile.read(length)
             data = json.loads(body)
-        except (json.JSONDecodeError, Exception) as ex:
+        except Exception as ex:
             self._respond(400, {"error": f"JSON inválido: {ex}"})
             return
 
-        text = (data.get("text") or "").strip()
+        text = data.get("text") if isinstance(data, dict) else None
+        text = text.strip() if isinstance(text, str) else ""
         if not text:
             self._respond(400, {"error": "campo 'text' vacío o ausente"})
             return
@@ -75,6 +100,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ── GET ───────────────────────────────────────────────────────────────────
     def do_GET(self) -> None:
+        if not self._permitido():
+            return
         if self.path == "/status":
             kernel = _Handler.kernel
             if kernel is None:

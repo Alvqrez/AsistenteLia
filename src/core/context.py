@@ -33,7 +33,7 @@ import re
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from core.event_bus import Event, EventBus
@@ -51,9 +51,24 @@ class PendingAction:
     # responderse. La alarma lo usa para dejar de sonar.
     on_cancel: Optional[Callable[[], None]] = None
     cancel_words: tuple = (
-        "cancela", "cancel", "olvida", "olvídalo", "olvidalo",
-        "nada", "no importa", "déjalo", "dejalo",
+        "cancela", "cancelar", "cancélalo", "cancelalo", "cancel", "olvida",
+        "olvídalo", "olvidalo", "nada", "no importa", "déjalo", "dejalo",
     )
+    # Mientras hay una pregunta pendiente, cualquier frase vale como respuesta
+    # (sin decir "Lia"). Sin caducidad, la TV podía contestar horas después.
+    caduca_s: Optional[float] = 60.0
+    # literal=True (dictado): la respuesta llega tal cual se transcribió, sin
+    # normalizar y sin palabras de cancelación.
+    literal: bool = False
+    creada: float = field(default_factory=time.monotonic)
+
+    def vencida(self) -> bool:
+        return self.caduca_s is not None and time.monotonic() - self.creada > self.caduca_s
+
+    def es_cancelacion(self, respuesta: str) -> bool:
+        # Palabra completa: "nada" no debe cancelar por estar en "ensalada".
+        return not self.literal and any(
+            re.search(rf"\b{re.escape(w)}\b", respuesta) for w in self.cancel_words)
 
 
 class AssistantContext:
@@ -117,11 +132,12 @@ class AssistantContext:
             rafaga.insert(0, anterior)
         return [texto for _, texto in rafaga]
 
-    def say(self, texto: str, registrar: bool = True) -> None:
+    def say(self, texto: str, registrar: bool = True, privado: bool = False) -> None:
         """
         Dice algo: lo registra, lo publica al bus y lo manda al TTS.
         registrar=False: no entra al historial de "¿qué dijiste?" (lo usa la
         propia repetición, para que se pueda pedir varias veces).
+        privado=True: el audio no se guarda en la caché de voz (portapapeles).
         """
         if not texto:
             return
@@ -130,7 +146,10 @@ class AssistantContext:
         print(f"Lia: {texto}")
         self.bus.publish(Event.SPEAK, texto)
         if self.voz is not None:
-            self.voz.decir(texto)
+            if privado:
+                self.voz.decir(texto, privado=True)
+            else:
+                self.voz.decir(texto)
 
     # ── Eco: Lia oyéndose a sí misma ──────────────────────────────────────
     # Con bocinas, el micrófono capta la voz de Lia. Normalmente da igual (sin
@@ -184,24 +203,43 @@ class AssistantContext:
 
     # ── Preguntas de seguimiento (sustituye _pedir/_resolver_pendiente) ───
     def ask(self, question: str, on_answer: Callable[[str], None],
-            on_cancel: Optional[Callable[[], None]] = None) -> PendingAction:
+            on_cancel: Optional[Callable[[], None]] = None,
+            caduca_s: Optional[float] = 60.0, literal: bool = False) -> PendingAction:
         """
         Hace una pregunta y guarda un callback que se ejecutará con la respuesta.
         En lugar del antiguo dispatch central por `tipo` string, cada skill pasa
         su propio closure → menos acoplamiento, abierto a extensión.
         question="" → espera respuesta sin decir nada (la alarma ya habló).
+        caduca_s → segundos que sigue en pie (None = hasta que la cancelen).
+        literal=True → `on_answer` recibe la frase exacta, sin normalizar (dictado).
         Devuelve la acción, para poder cancelarla solo si sigue siendo la vigente.
         """
-        accion = PendingAction(question=question, on_answer=on_answer, on_cancel=on_cancel)
+        accion = PendingAction(question=question, on_answer=on_answer, on_cancel=on_cancel,
+                               caduca_s=caduca_s, literal=literal)
         with self._pending_lock:
             self._pending = accion
         if question:
             self.say(question)
         return accion
 
-    def has_pending(self) -> bool:
+    def _vigente(self) -> Optional[PendingAction]:
+        """La pregunta en pie, o None. Retira la que ya caducó."""
         with self._pending_lock:
-            return self._pending is not None
+            pending = self._pending
+            if pending is None or not pending.vencida():
+                return pending
+            self._pending = None
+        logger.info("Pregunta caducada sin respuesta: '%s'", pending.question)
+        self._avisar_cancelada(pending)
+        return None
+
+    def has_pending(self) -> bool:
+        return self._vigente() is not None
+
+    def pendiente_literal(self) -> bool:
+        """True si lo que se espera es texto dictado."""
+        pending = self._vigente()
+        return pending is not None and pending.literal
 
     def cancel_pending(self, accion: Optional[PendingAction] = None) -> None:
         """Cancela la pregunta pendiente. Con `accion`, solo si sigue siendo esa."""
@@ -228,7 +266,7 @@ class AssistantContext:
             return  # otro hilo ya lo resolvió (race prevenida)
 
         resp = respuesta.lower().strip()
-        if any(w in resp for w in pending.cancel_words):
+        if pending.es_cancelacion(resp):
             self.say("Entendido, cancelado.")
             self._avisar_cancelada(pending)
             return

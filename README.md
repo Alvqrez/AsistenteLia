@@ -80,6 +80,19 @@ Cualquiera de estas opciones:
 - Órdenes de una palabra: "hora", "fecha", "tareas", "agenda", "spotify", "calculadora"…
 - Si Windows corta el micrófono (suspensión, audífonos Bluetooth), Lia lo reconecta sola.
 
+### Dictado y portapapeles
+- **"escribe nos vemos mañana"** → lo teclea donde esté el cursor. "abre el bloc de notas y escribe
+  hola" abre la app y escribe solo si quedó al frente.
+- **"modo dictado"** → escribe cada frase sin decir "Lia", hasta **"fin del dictado"**. Entiende "coma",
+  "punto", "punto y aparte", "nueva línea", "dos puntos", "abre/cierra interrogación"… "borra eso" quita la
+  última frase. Termina solo tras 60 s de silencio o si cambias de ventana.
+- **"lee lo que copié"**, **"lee lo seleccionado"**, **"copia esto"**, **"pega"**. No lee lo que un gestor de
+  contraseñas marca como privado.
+
+### Apagar y reiniciar
+- "apaga la pc", "apaga la pc en 30 minutos", "apaga la pc a las 11 de la noche", "reinicia la pc",
+  "cancela el apagado". Piden un "sí" claro; la pregunta caduca a los 30 s.
+
 ### Voz
 - "usa la voz de dalia" / "usa la voz de emma" (ver `mod_voz.VOCES`).
 - "usa voz offline" (Piper, sin internet) / "usa voz online" (Edge).
@@ -97,6 +110,8 @@ python scripts/smoke_kernel.py     # construye el kernel completo (audio simulad
 python scripts/smoke_compuestos.py # comandos dobles ("abre X y pon Y")
 python scripts/smoke_registry.py   # catálogo de comandos sin conflictos
 python scripts/smoke_alarmas.py    # alarmas y recordatorios con frases naturales
+python scripts/smoke_seguridad.py  # confirmaciones, webhook, apagado con hora, sin internet
+python scripts/smoke_dictado.py    # dictado y portapapeles (simulados)
 python scripts/smoke_pipeline.py   # escucha/reconocimiento/comandos en paralelo, caché de voz
 ```
 Los tests usan una carpeta temporal (`scripts/_sandbox.py`): no tocan tus datos ni tus notas.

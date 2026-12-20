@@ -133,6 +133,8 @@ class _CacheVoz:
         self._dir = carpeta
 
     def ruta(self, texto, voz, rate, volumen):
+        if isinstance(texto, _Privada):
+            return None
         texto = (texto or "").strip()
         if not self._dir or not texto or len(texto) > self.MAX_CARACTERES:
             return None
@@ -179,6 +181,10 @@ class _CacheVoz:
                 os.remove(e.path)
             except OSError:
                 pass
+
+
+class _Privada(str):
+    """Frase que no debe quedar guardada en la caché de voz (p.ej. portapapeles)."""
 
 
 def _drenar_tareas(loop, timeout: float = 1.0) -> None:
@@ -474,7 +480,8 @@ class VozEngine:
             except _Interrumpido:
                 logger.debug("Frase interrumpida: '%s'", texto[:40])
             except Exception as ex:
-                logger.error("Error TTS: %s | texto='%s'", ex, texto[:40])
+                logger.error("Error TTS: %s | texto='%s'", ex,
+                             "(privado)" if isinstance(texto, _Privada) else texto[:40])
             finally:
                 with self._lock:
                     self._hablando = False
@@ -796,10 +803,10 @@ class VozEngine:
         """Ejemplo: '+10%' para hablar más rápido, '-10%' para más lento."""
         self._rate = rate
 
-    def decir(self, texto: str):
+    def decir(self, texto: str, privado: bool = False):
         if not texto:
             return
-        item = str(texto)
+        item = _Privada(texto) if privado else str(texto)
         # No bloquear nunca al productor (los handlers corren en hilos de UI/STT).
         try:
             self._queue.put_nowait(item)

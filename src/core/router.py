@@ -82,6 +82,10 @@ class IntentRouter:
         return bool(globales and raw and raw.strip()
                     and self.match(normalize(raw, self.ctx.config), specs=globales) is not None)
 
+    def reconoce(self, raw: str) -> bool:
+        """True si alguna intención atendería `raw` (no ejecuta nada)."""
+        return self.match(normalize(raw, self.ctx.config)) is not None
+
     # ── Matching ─────────────────────────────────────────────────────────────
     def match(self, cmd_lower: str, specs: Optional[list[IntentSpec]] = None) -> Optional[IntentMatch]:
         """Devuelve la primera intención (por prioridad) que coincide, o None."""
@@ -117,13 +121,14 @@ class IntentRouter:
         """Lista de Pasos si `cmd_l` es una doble instrucción; si no, None."""
         return self._compuestos.plan(cmd_l)
 
-    def _ejecutar_compuesto(self, ctx, pasos) -> None:
+    def _ejecutar_compuesto(self, ctx, pasos, original: str = "") -> None:
         logger.info("Comando compuesto: %s", " | ".join(p.texto for p in pasos))
         cortes = self._cortes
         for i, paso in enumerate(pasos):
             if self._cortes != cortes:
                 logger.info("Compuesto cancelado por 'aborta' antes de '%s'.", paso.texto)
                 break
+            paso.match.original = original
             self._dispatch(ctx, paso.match)
             ultimo = i == len(pasos) - 1
             if ultimo:
@@ -167,7 +172,8 @@ class IntentRouter:
         # Se pasa el texto normalizado (no raw) para que correcciones fonéticas
         # también apliquen en respuestas de seguimiento.
         if ctx.has_pending():
-            ctx.resolve_pending(cmd_l)
+            # El dictado (literal) sí necesita la frase exacta.
+            ctx.resolve_pending(raw if ctx.pendiente_literal() else cmd_l)
             return True
 
         # 3a) Comandos compuestos: "abre spotify y reproduce X", "abre google
@@ -175,12 +181,13 @@ class IntentRouter:
         # contexto de app, espera a la ventana). Si no aplica, sigue 3b.
         pasos = self._plan_compuesto(cmd_l)
         if pasos:
-            self._ejecutar_compuesto(ctx, pasos)
+            self._ejecutar_compuesto(ctx, pasos, raw)
             return True
 
         # 3b) Intención determinista única.
         match = self.match(cmd_l)
         if match is not None:
+            match.original = raw
             self._dispatch(ctx, match)
             return True
 

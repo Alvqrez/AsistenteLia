@@ -65,8 +65,17 @@ VERBOS_ORDEN = frozenset("""
     recuérdame recuerdame recuerda dime dame muestra muéstrame muestrame
     minimiza maximiza cambia enfoca ejecuta corre inicia lanza
     traduce calcula convierte mira revisa checa lee limpia optimiza
-    haz salta siguiente modo qué cuál cuánto cuántos cuántas
+    escribe teclea haz salta siguiente modo qué cuál cuánto cuántos cuántas
 """.split())
+
+# Lo que sigue a estos verbos es texto libre hasta el final: no se divide
+# ("abre el bloc de notas y escribe compra pan y abre la puerta" son 2 órdenes).
+_VERBOS_LITERALES = frozenset({"escribe", "teclea"})
+
+# Cómo se llama en la barra de título lo que se dice de otra forma.
+_TITULO_VENTANA = {"vs code": "visual studio code", "vscode": "visual studio code",
+                   "notepad": "bloc de notas", "bloc": "bloc de notas",
+                   "notas": "bloc de notas"}
 
 # Verbos que la siguiente app puede heredar: "abre spotify y discord",
 # "cierra chrome y whatsapp".
@@ -166,6 +175,8 @@ class CompoundPlanner:
         for i, m in enumerate(separadores):
             if not texto[inicio:m.start()].strip():
                 continue
+            if _primera_palabra(self._limpio(texto, (inicio, m.start()))) in _VERBOS_LITERALES:
+                break
             if not hereda:
                 verbo_vigente = _primera_palabra(self._limpio(texto, (inicio, m.start())))
             resto = self._normalize(texto[m.end():])
@@ -257,6 +268,11 @@ class CompoundPlanner:
                 _, app_prev = self._contexto_de(pasos[-1].texto)
                 if app_prev and pasos[-1].match.name.startswith("apps."):
                     pasos[-1].esperar_app = app_prev
+            if m.name == "dictado.escribir" and pasos and pasos[-1].match.name == "apps.abrir":
+                # "abre X y escribe Y": el texto solo se teclea si X está al frente.
+                app = re.sub(r"^(?:el|la|un|una|mi)\s+", "", pasos[-1].match.slot("resto", ""))
+                app = _TITULO_VENTANA.get(app, app)
+                pasos[-1].esperar_app = m.slots["ventana"] = app
             pasos.append(Paso(seg, m))
         return pasos
 

@@ -73,6 +73,10 @@ _UNIDADES_PESO = {
 }
 
 
+_DECENAS_RX = "treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa"
+_UNIDADES_RX = "uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve"
+
+
 def _quitar_acentos(s):
     repl = (("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u"),
             ("ñ", "n"))
@@ -102,6 +106,10 @@ class ProductividadTools:
 
     # ----- Calculadora -----
     def _palabra_a_numero(self, texto):
+        # "treinta y cinco" es un número, no 30 + 5.
+        texto = re.sub(rf"\b({_DECENAS_RX}) y ({_UNIDADES_RX})\b",
+                       lambda m: str(_NUMEROS_PALABRA[m.group(1)] + _NUMEROS_PALABRA[m.group(2)]),
+                       texto)
         partes = texto.split()
         out = []
         for p in partes:
@@ -110,16 +118,26 @@ class ProductividadTools:
         return " ".join(out)
 
     def _normalizar_expresion(self, texto):
+        """Expresión aritmética, o "" si sobra algo que no se entiende: antes se
+        borraba en silencio y "2 al cuadrado más 1" daba 3."""
         texto = _quitar_acentos(texto.lower())
-        for prefacio in ("cuanto es", "calcula",
-                         "resultado de", "el resultado de"):
-            texto = texto.replace(prefacio, "")
+        # México: la coma con 3 dígitos detrás separa miles (1,500); si no, es
+        # decimal (2,5). Antes se borraba sin más y "2,5 por 2" daba 50.
+        texto = re.sub(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?![\d,])",
+                       lambda m: m.group(0).replace(",", ""), texto)
+        texto = re.sub(r"(\d),(\d)", r"\1.\2", texto)
+        texto = re.sub(r"\b(?:cuanto (?:es|son)|calcula(?:r|me)?|(?:el )?resultado de)\b", " ", texto)
+        texto = re.sub(r"(\d+(?:\.\d+)?)\s*(?:por\s*ciento|%)\s*de\s+(\d+(?:\.\d+)?)",
+                       r"(\1 * \2 / 100)", texto)
         texto = self._palabra_a_numero(texto)
+        texto = re.sub(r"\bmultiplicado por\b|(?<=\d)\s*[x×]\s*(?=\d)", " * ", texto)
+        texto = re.sub(r"\bdividido (?:entre|por|para)\b|÷", " / ", texto)
         for palabra, simbolo in _OPERADORES.items():
             texto = re.sub(rf"\b{palabra}\b", simbolo, texto)
-        texto = re.sub(r"[^0-9\.\+\-\*/\(\)\s]", "", texto)
-        texto = texto.replace(",", ".").strip()
-        return texto
+        texto = re.sub(r"\b(?:de|el|la|un|una)\b|[¿?=]", " ", texto)
+        if re.search(r"[^0-9.+\-*/()\s]|\*\s*\*|/\s*/", texto):
+            return ""
+        return texto.strip()
 
     def calcular(self, cmd):
         try:

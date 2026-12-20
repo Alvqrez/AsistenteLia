@@ -31,6 +31,7 @@ import speech_recognition as sr
 from core.context import AssistantContext
 from core.event_bus import Event, EventBus
 from core.registry import CommandRegistry
+from core.respuestas import es_afirmativo, es_negativo
 from core.router import IntentRouter
 from core.skill import SkillRegistry
 from core.suggester import CommandSuggester
@@ -69,7 +70,7 @@ logger = logging.getLogger("lia.kernel")
 # Palabra de activación. Google a veces transcribe "Lia" como "Leah", "Lea" u
 # otras variantes fonéticas en es-MX; se aceptan todas, pero SOLO como palabra
 # completa (\b): "familia", "alias" o "pelea" ya no activan ni se mutilan.
-_WAKE_RX = re.compile(r"\b(?:l[ií]a|leah|lea)\b,?")
+_WAKE_RX = re.compile(r"\b(?:l[ií]a|leah|lea)\b,?", re.IGNORECASE)
 _WAKE_SOLO_RX = re.compile(r"^\s*(?:l[ií]a|leah|lea)\s*[,.!?]*\s*$")
 
 _ROOT_DIR = ROOT_DIR
@@ -84,7 +85,8 @@ class ExtendedSystemTools(FileOpsTools, SystemTools):
 class LiaKernel:
     def __init__(self) -> None:
         self.is_active = True
-        self._last_sin_conexion_ts = 0.0
+        self._sin_red = False            # hay una caída de internet en curso
+        self._aviso_sin_red_ts = None    # monotonic del último aviso hablado
         self._active_lock = threading.Lock()
         self._shutdown_flag = threading.Event()
         self._resume_event = threading.Event()
@@ -296,11 +298,6 @@ class LiaKernel:
 
     # ── Fallback de intención no reconocida ───────────────────────────────
     _MAX_PALABRAS_SIN_RESPUESTA = 12
-    # Palabras con las que el usuario acepta la sugerencia ofrecida. Las de
-    # rechazo/cancelación ya las maneja PendingAction.cancel_words en el ctx.
-    _AFIRMATIVOS = ("si", "sí", "claro", "dale", "hazlo", "ok", "okay",
-                    "correcto", "exacto", "eso", "afirmativo", "adelante",
-                    "sale", "por favor")
 
     def _on_unhandled(self, cmd_l: str) -> None:
         # Persistir antes de responder: así Lia "aprende" qué frases falla y
@@ -332,14 +329,13 @@ class LiaKernel:
             frase = sugerencia.phrase
 
             def _resolver_sugerencia(resp: str) -> None:
-                low = resp.lower().strip()
-                if any(w in low for w in self._AFIRMATIVOS):
+                if es_afirmativo(resp):
                     self.handle_text(frase)
-                elif low in ("no", "nop", "para nada", "negativo"):
+                elif es_negativo(resp):
                     self.ctx.say("Entendido.")
                 else:
-                    # El usuario reformuló: tratar la respuesta como comando nuevo.
-                    self.handle_text(resp)
+                    # El usuario reformuló ("no, pon música"): comando nuevo.
+                    self.handle_text(re.sub(r"^nop?\s*,?\s+", "", resp.strip(), flags=re.I))
 
             mod_sonidos.sonido_escuchando()
             self.ctx.ask(self.persona.quizas_quisiste(frase), _resolver_sugerencia)
@@ -569,31 +565,76 @@ class LiaKernel:
     def _bucle_comandos(self) -> None:
         while not self._shutdown_flag.is_set():
             try:
-                texto = self._cola_comandos.get(timeout=1.0)
+                texto, es_respuesta = self._cola_comandos.get(timeout=1.0)
             except queue.Empty:
                 continue
             try:
-                self.handle_text(texto)
+                self._atender(texto, es_respuesta)
             except Exception as ex:
                 logger.error("Error ejecutando '%s': %s", texto, ex, exc_info=True)
 
-    def _ejecutar(self, texto: str) -> None:
+    def _atender(self, texto: str, es_respuesta: bool) -> None:
+        """
+        es_respuesta: la frase se oyó con una pregunta en pie, así que pudo no
+        llevar "Lia". Si al llegar su turno ya nadie espera respuesta (otra
+        frase la contestó, o caducó) solo se atiende si sí la llamó: si no,
+        sería charla de fondo ejecutada como comando.
+        """
+        if es_respuesta:
+            if not self.ctx.has_pending() and not _WAKE_RX.search(texto):
+                logger.debug("Descarto '%s': la pregunta ya no está en pie.", texto)
+                return
+            if not self.ctx.pendiente_literal():
+                texto = self._limpiar(texto)
+        if texto:
+            self.handle_text(texto)
+
+    def _ejecutar(self, texto: str, es_respuesta: bool = False) -> None:
         """Ejecuta un comando de voz. Los kill switches ("aborta") se atienden
         en el acto y descartan lo que estuviera en cola; el resto va en orden
         al hilo de comandos para no bloquear la escucha."""
         cola = self._cola_comandos
         if cola is None:
-            self.handle_text(texto)
+            self._atender(texto, es_respuesta)
             return
-        if self.router.es_global(texto):
+        if self.router.es_global(self._limpiar(texto)):
             try:
                 while True:
                     cola.get_nowait()
             except queue.Empty:
                 pass
-            self.handle_text(texto)
+            self.handle_text(self._limpiar(texto))
             return
-        cola.put(texto)
+        cola.put((texto, es_respuesta))
+
+    # ── Sin internet ──────────────────────────────────────────────────────
+    # Sin red no se puede saber si la frase era para Lia, y avisar cada 15 s
+    # hacía que hablara sola con cualquier ruido (276 fallos en el log real).
+    # Ahora: UN aviso por caída, y el estado queda visible en el icono.
+    _AVISO_SIN_RED_MIN_S = 600.0   # internet intermitente: no repetir antes de 10 min
+
+    def _red_caida(self, ex: Exception) -> None:
+        if self._sin_red:
+            logger.debug("Sigue sin red: %s", ex)
+            return
+        self._sin_red = True
+        logger.warning("STT RequestError (red): %s", ex)
+        if self.active():
+            self.ctx.set_status("sin internet")
+        ahora = time.monotonic()
+        ultimo = self._aviso_sin_red_ts
+        if ultimo is None or ahora - ultimo > self._AVISO_SIN_RED_MIN_S:
+            self._aviso_sin_red_ts = ahora
+            mod_sonidos.sonido_error()
+            self.ctx.say(self.persona.sin_conexion())
+
+    def _red_ok(self) -> None:
+        if not self._sin_red:
+            return
+        self._sin_red = False
+        logger.info("Reconocimiento de voz recuperado: hay red otra vez.")
+        if self.active():
+            self.ctx.set_status("activa")
 
     def _procesar_audio(self, audio) -> None:
         # Nota (2026-11): se evaluó filtrar "Lia" localmente con Vosk antes de
@@ -602,19 +643,17 @@ class LiaKernel:
         # "la", "día", "guía"); el grande (1.4 GB) es demasiado pesado para este
         # equipo. El filtro sigue siendo el regex sobre el texto (_WAKE_RX).
         try:
-            cmd = self._stt.reconocer(audio, language="es-MX").lower()
+            original = self._stt.reconocer(audio, language="es-MX")
         except sr.UnknownValueError:
+            self._red_ok()  # Google contestó: solo que no era voz clara
             return
         except sr.RequestError as ex:
             # Sin esto el usuario percibe "Lia no escucha": el micrófono SÍ
-            # capturó, pero la API (red) falló. Throttle de 15 s.
-            logger.warning("STT RequestError (red): %s", ex)
-            ahora = time.time()
-            if ahora - self._last_sin_conexion_ts > 15:
-                self._last_sin_conexion_ts = ahora
-                mod_sonidos.sonido_error()
-                self.ctx.say(self.persona.sin_conexion())
+            # capturó, pero la API (red) falló.
+            self._red_caida(ex)
             return
+        self._red_ok()
+        cmd = original.lower()
 
         print(f"[STT] Escuché: '{cmd}'")
         self.bus.publish(Event.LISTENING, cmd)
@@ -628,12 +667,12 @@ class LiaKernel:
         # DESPUÉS de transcribir: la pregunta pudo hacerse mientras tanto en
         # el hilo de comandos.
         if self.ctx.has_pending():
-            if self.ctx.es_eco(cmd):
+            # Dictando, "fin del dictado" repite parte del aviso de Lia y no es eco.
+            corta = self.ctx.pendiente_literal() and len(cmd.split()) < 4
+            if not corta and self.ctx.es_eco(cmd):
                 logger.debug("Ignoro eco de mi propia voz: '%s'", cmd)
                 return
-            limpio = self._limpiar(cmd)
-            if limpio:
-                self._ejecutar(limpio)
+            self._ejecutar(original, es_respuesta=True)
             return
 
         # Palabra de activación obligatoria (segunda verificación, sobre el texto).
@@ -641,11 +680,11 @@ class LiaKernel:
             return
 
         mod_sonidos.sonido_escuchando()
-        limpio = self._limpiar(cmd)
+        limpio = self._limpiar(original)  # con mayúsculas: las usa el dictado
         if limpio:
-            self.memory.remember_short("user", limpio)
+            self.memory.remember_short("user", limpio.lower())
             if hasattr(self, "contexto"):
-                self.contexto.registrar_comando(limpio)
+                self.contexto.registrar_comando(limpio.lower())
             self._ejecutar(limpio)
 
     @staticmethod

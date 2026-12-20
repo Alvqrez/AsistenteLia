@@ -170,6 +170,8 @@ _VERB_START_RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(r"^bajar\s+"),       "baja "),
     # "quiero escuchar X" (tras quitar "quiero") / "escuchar X" → "pon X"
     (re.compile(r"^(?:escuchar|o[ií]r)\s+"), "pon "),
+    (re.compile(r"^(?:escribir|escribas|escriba|escr[ií]beme)(?=\s|$)"), "escribe"),
+    (re.compile(r"^(?:teclear|tecl[eé]ame)(?=\s|$)"), "teclea"),
     # enclíticos ("ábreme spotify", "búscame recetas", "ciérrame chrome")
     (re.compile(r"^[aá]breme\s+"),   "abre "),
     (re.compile(r"^b[uú]scame\s+"),  "busca "),

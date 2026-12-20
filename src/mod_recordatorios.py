@@ -464,7 +464,8 @@ class RecordatoriosTools:
         # "pospón" / "5 minutos más" la pospone. Ver _respuesta_alarma.
         try:
             self._alarma_pendiente = self.lia.ask(
-                "", self._respuesta_alarma, on_cancel=lambda: self.detener_alarma(hablar=False))
+                "", self._respuesta_alarma, on_cancel=lambda: self.detener_alarma(hablar=False),
+                caduca_s=None)
         except Exception as ex:
             logger.debug("Sin pregunta pendiente para la alarma: %s", ex)
         self._quitar_silencio()

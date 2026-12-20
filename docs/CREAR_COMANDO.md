@@ -50,6 +50,14 @@ class SpotifyPauseSkill(Skill):
 Si es un plugin, asegúrate de que `src/plugins/musica/__init__.py` exista (puede
 estar vacío).
 
+## Preguntas y confirmaciones
+
+`ctx.ask(pregunta, callback)` acepta como respuesta **cualquier** frase, aunque no
+lleve "Lia". Por eso nunca compares con `"si" in respuesta` ("música" contiene "si"):
+
+- Acción riesgosa (apagar, borrar): `core.respuestas.es_confirmacion(r)` y `caduca_s=30`.
+- Oferta inofensiva: `core.respuestas.es_afirmativo(r)`.
+
 ## Anatomía de un `IntentSpec`
 
 | Campo | Obligatorio | Qué hace |

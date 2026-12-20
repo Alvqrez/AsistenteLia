@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Optional
 
 from core.intent import IntentSpec
@@ -25,6 +26,8 @@ logger = logging.getLogger("lia.plugin.runner")
 
 _HERRAMIENTAS = ("flutter", "npm", "npx", "yarn", "pnpm", "dart", "python",
                  "pip", "git", "cargo", "go", "dotnet", "mvn", "gradle")
+# Encadenar o redirigir en cmd ("git status & del …") saltaría la whitelist.
+_PELIGROSOS = re.compile(r'[&|<>^%"\r\n]')
 _TRIGGERS = ("ejecuta ", "corre ", "lanza ")
 
 
@@ -40,6 +43,10 @@ def _match_comando_dev(cmd: str) -> Optional[dict]:
 
 def _ejecutar(ctx, m):
     comando = m.slot("comando", "")
+    if _PELIGROSOS.search(comando):
+        logger.warning("Comando rechazado por símbolos de terminal: '%s'", comando)
+        ctx.say("Ese comando trae símbolos que encadenan otras órdenes, así que no lo ejecuto.")
+        return
     activo = getattr(ctx.contexto, "proyecto_activo", None)
     if activo and activo.get("ruta") and os.path.isdir(activo["ruta"]):
         ruta = activo["ruta"]

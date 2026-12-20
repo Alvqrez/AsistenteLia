@@ -78,6 +78,8 @@ class IntentMatch:
     text: str
     slots: dict = field(default_factory=dict)
     score: float = 1.0
+    # Frase completa tal como llegó (mayúsculas y signos de Google), sin normalizar.
+    original: str = ""
 
     @property
     def name(self) -> str:

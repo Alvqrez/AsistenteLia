@@ -672,21 +672,35 @@ class SystemTools:
         subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"])
         self.lia.registrar_actividad("Bloqueó la PC")
 
-    def apagar_pc(self, segundos: int = 60):
-        self.lia.hablar(f"La PC se apagará en {segundos} segundos, {self.lia.persona.nombre}.")
+    def apagar_pc(self, segundos: int = 60, reiniciar: bool = False, cuando: str = ""):
         if self.os_type == "Windows":
-            subprocess.run(["shutdown", "/s", "/t", str(segundos)],
-                           stdout=subprocess.DEVNULL)
+            orden = ["shutdown", "/r" if reiniciar else "/s", "/t", str(segundos)]
         else:
-            subprocess.run(["shutdown", "-h", f"+{segundos // 60}"])
-        self.lia.registrar_actividad("Programó apagado")
+            orden = ["shutdown", "-r" if reiniciar else "-h", f"+{segundos // 60}"]
+        codigo = subprocess.run(orden, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL).returncode
+        if codigo == 1190:  # ERROR_SHUTDOWN_IS_SCHEDULED
+            self.lia.hablar("Ya hay un apagado programado. Di cancela apagado "
+                            "y vuelve a pedírmelo.")
+            return
+        if codigo != 0:
+            logger.error("shutdown devolvió %d", codigo)
+            self.lia.hablar("Windows no me dejó programarlo.")
+            return
+        accion = "reiniciará" if reiniciar else "apagará"
+        self.lia.hablar(f"La PC se {accion} {cuando or f'en {segundos} segundos'}, "
+                        f"{self.lia.persona.nombre}.")
+        self.lia.registrar_actividad("Programó reinicio" if reiniciar else "Programó apagado")
 
     def cancelar_apagado(self):
         if self.os_type != "Windows":
             self.lia.hablar("Solo funciona en Windows.")
             return
-        subprocess.run(["shutdown", "/a"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        r = subprocess.run(["shutdown", "/a"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode != 0:
+            self.lia.hablar("No había ningún apagado programado.")
+            return
         self.lia.hablar("Apagado cancelado.")
         self.lia.registrar_actividad("Canceló apagado")
 

@@ -26,6 +26,7 @@ import threading
 
 from core.intent import IntentSpec
 from core.matchers import contains_any
+from core.respuestas import es_confirmacion
 from core.skill import Skill
 
 logger = logging.getLogger("lia.plugin.salud")
@@ -156,8 +157,7 @@ def _limpiar_temporales(ctx, m):
         return
 
     def _confirm(r):
-        if not any(w in r.lower() for w in ("sí", "si", "claro", "dale", "hazlo",
-                                            "ok", "okay", "adelante", "limpia")):
+        if not es_confirmacion(r, extra=("limpia", "limpialos", "borralos", "temporales")):
             ctx.say("De acuerdo, no toco nada.")
             return
         ctx.say("Limpiando temporales...")
@@ -184,7 +184,8 @@ def _limpiar_temporales(ctx, m):
 
         threading.Thread(target=_run, daemon=True).start()
 
-    ctx.ask("Voy a borrar los archivos temporales de Windows. ¿Confirmas? Di sí.", _confirm)
+    ctx.ask("Voy a borrar los archivos temporales de Windows. ¿Confirmas? Di sí.", _confirm,
+            caduca_s=30)
 
 
 class SaludSistemaSkill(Skill):

@@ -18,12 +18,12 @@ import os
 
 from core.intent import IntentSpec
 from core.matchers import any_of, contains_any, equals_any, regex
+from core.respuestas import es_confirmacion
 from core.skill import Skill
 from services import sistema_win as S
 
 logger = logging.getLogger("lia.plugin.controles")
 
-_AFIRMATIVO = ("sí", "si", "claro", "dale", "hazlo", "ok", "okay", "adelante", "vacía", "vacia")
 _PASO_BRILLO = 20
 
 
@@ -111,7 +111,7 @@ def _papelera(ctx, m):
         detalle = f"Hay {n} elemento{'s' if n != 1 else ''}, {peso}. "
 
     def _confirmar(r):
-        if any(w in r.lower() for w in _AFIRMATIVO):
+        if es_confirmacion(r, extra=("vacia", "vaciala", "papelera")):
             if S.vaciar_papelera():
                 ctx.say("Papelera vaciada.")
                 ctx.registrar_actividad("Vació la papelera")
@@ -121,7 +121,7 @@ def _papelera(ctx, m):
             ctx.say("Va, no la vacío.")
 
     # Riesgoso (borra para siempre) → confirmación, según la política del usuario.
-    ctx.ask(f"{detalle}Se borrarán para siempre. ¿La vacío?", _confirmar)
+    ctx.ask(f"{detalle}Se borrarán para siempre. ¿La vacío?", _confirmar, caduca_s=30)
 
 
 # ── Batería ──────────────────────────────────────────────────────────────────

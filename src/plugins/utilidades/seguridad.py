@@ -13,11 +13,11 @@ import logging
 import re
 import secrets
 import string
-import subprocess
 
 from core.intent import IntentSpec
 from core.matchers import contains_any
 from core.skill import Skill
+from services import portapapeles
 
 logger = logging.getLogger("lia.plugin.seguridad")
 
@@ -37,7 +37,8 @@ def _generar_password(ctx, m):
             break
 
     try:
-        subprocess.run("clip", input=pwd.encode("utf-8"), check=True, timeout=5)
+        # privado: no queda en el historial (Win+V) y "lee lo que copié" no la dice.
+        portapapeles.copiar(pwd, privado=True)
         ctx.say(f"Generé una contraseña de {largo} caracteres y la copié al "
                 "portapapeles. No la digo en voz alta por seguridad.")
     except Exception as ex:

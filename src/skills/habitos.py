@@ -20,13 +20,12 @@ import threading
 from core.event_bus import Event
 from core.intent import IntentSpec
 from core.matchers import contains_any
+from core.respuestas import es_afirmativo
 from core.skill import Skill
 
 logger = logging.getLogger("lia.skill.habitos")
 
 _ESPERA_OFERTA_S = 3.0
-_AFIRMATIVO = ("sí", "si", "claro", "dale", "ok", "okay", "ábrelos", "abrelos", "ábrelo",
-               "abrelo", "por favor", "va")
 
 
 def _lista_hablada(nombres: list[str]) -> str:
@@ -94,7 +93,7 @@ class HabitosSkill(Skill):
             self._ofrecido_hoy.add((hoy, c))
 
         def _resp(r: str) -> None:
-            if any(w in r.lower() for w in _AFIRMATIVO):
+            if es_afirmativo(r, extra=("abrelo", "abrelos", "abrela", "abrelas")):
                 _ejecutar(ctx, sugeridos)
             else:
                 ctx.say("Va.")

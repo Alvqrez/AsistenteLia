@@ -12,7 +12,7 @@ import urllib.parse
 import webbrowser
 
 from core.intent import IntentSpec
-from core.matchers import any_of, contains_any, contains_word_any, equals_any, without
+from core.matchers import any_of, contains_any, contains_word_any, equals_any, regex, without
 from core.skill import Skill
 
 logger = logging.getLogger("lia.skill.internet")
@@ -32,11 +32,15 @@ _RUTINA_EXCLUYE = (
     "recordatorio", "tarea", "nota ", "idea", "meta ", "macro", "alias",
 )
 _SINONIMOS_CLIMA = (
-    "clima", "tiempo", "cómo está el clima", "como esta el clima",
+    "clima", "cómo está el clima", "como esta el clima",
     "qué temperatura hace", "que temperatura hace", "va a llover", "llueve hoy",
     "hace frío", "hace calor", "cómo está el tiempo", "como esta el tiempo",
     "clima de hoy", "qué clima hay", "que clima hay",
 )
+# "tiempo" a secas capturaba "cuánto tiempo lleva prendida la pc".
+_RX_TIEMPO = (r"^(?:el\s+)?tiempo$|\bqu[eé]\s+tiempo\s+(?:hace|har[aá]|va\s+a\s+hacer)\b"
+              r"|\b(?:qu[eé]\s+tal|c[oó]mo)\b.*\bel\s+tiempo\b"
+              r"|\b(?:el\s+tiempo|tiempo\s+de)\s+(?:hoy|ma[nñ]ana|ahora|en|para)\b")
 
 
 def _rutina(ctx, m): ctx.internet.rutina_inicio()
@@ -114,7 +118,8 @@ class InternetSkill(Skill):
                        aliases=("abre maps", "maps madrid"),
                        examples=("maps madrid", "abre maps")),
             IntentSpec(name="internet.clima", priority=400,
-                       matcher=contains_any(_SINONIMOS_CLIMA), handler=_clima,
+                       matcher=any_of(contains_any(_SINONIMOS_CLIMA), regex(_RX_TIEMPO)),
+                       handler=_clima,
                        description="Dice el clima actual de tu ciudad",
                        aliases=("clima", "va a llover"),
                        examples=("clima", "va a llover")),
