@@ -2,18 +2,21 @@
 """
 webhook_server.py — Servidor HTTP minimalista para integración con sistemas externos.
 
-Expone dos endpoints en localhost (127.0.0.1) sin dependencias extra
+Expone tres endpoints en localhost (127.0.0.1) sin dependencias extra
 (solo la librería estándar de Python):
 
   POST /command  {"text": "abre spotify"}
     → llama kernel.handle_text(text) y devuelve {"ok": true}
+
+  POST /aviso    {"text": "terminó el build"}
+    → Lia lo dice en voz alta (o lo guarda si está en silencio). No ejecuta nada.
 
   GET  /status
     → devuelve {"active": true/false, "version": "5.1"}
 
 Casos de uso:
   • Script de build/CI que avisa a Lia cuando termina:
-      curl -X POST http://127.0.0.1:7845/command -d '{"text":"el build terminó"}'
+      curl -X POST http://127.0.0.1:7845/aviso -d '{"text":"el build terminó"}'
   • GitHub Actions, Flutter hot-reload, cualquier herramienta externa.
   • Automatizaciones desde AutoHotkey, PowerShell, batch, etc.
 
@@ -38,6 +41,7 @@ logger = logging.getLogger("lia.webhook")
 _LIA_VERSION = "5.1"
 _HOSTS_LOCALES = ("127.0.0.1", "localhost")
 _MAX_BODY = 64 * 1024
+_MAX_AVISO = 300  # caracteres que Lia lee en voz alta
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -60,7 +64,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._permitido():
             return
-        if self.path != "/command":
+        if self.path not in ("/command", "/aviso"):
             self._respond(404, {"error": "endpoint no encontrado"})
             return
 
@@ -88,6 +92,13 @@ class _Handler(BaseHTTPRequestHandler):
         kernel = _Handler.kernel
         if kernel is None:
             self._respond(503, {"error": "kernel no disponible"})
+            return
+
+        if self.path == "/aviso":
+            activo = kernel.monitor.activo
+            if activo:
+                kernel.monitor.avisar(text[:_MAX_AVISO])
+            self._respond(200, {"ok": activo, "text": text})
             return
 
         try:
@@ -150,6 +161,7 @@ class WebhookServer:
         logger.info("Webhook escuchando en http://127.0.0.1:%d", self._port)
         print(f"   [Webhook] Escuchando en http://127.0.0.1:{self._port}")
         print(f"   [Webhook] POST /command  {{\"text\": \"tu comando\"}}  →  ejecuta en Lia")
+        print(f"   [Webhook] POST /aviso    {{\"text\": \"tu aviso\"}}    →  Lia lo dice")
         print(f"   [Webhook] GET  /status   →  estado del kernel")
 
     def stop(self) -> None:

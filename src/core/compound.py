@@ -28,7 +28,12 @@ Reglas (todas deterministas, sin IA):
    ("abre spotify y pon música"), se espera a que su ventana aparezca.
 5. **Intenciones atómicas** (IntentSpec.atomic: crear alias/macro) nunca se
    dividen: envuelven otros comandos con su propia " y ".
-6. Si un paso hace una pregunta (deja una acción pendiente), la cadena se
+6. **Control de la música.** Tras "abre spotify/youtube", "pausa", "para" o
+   "sigue" son para la música: sueltas, esas palabras pausan a Lia.
+7. **Resto desconocido.** "abre whatsapp y manda un mensaje a ana": se abre la
+   app y se avisa de lo que no se entendió, en vez de buscar una app llamada
+   "whatsapp y manda un mensaje a ana".
+8. Si un paso hace una pregunta (deja una acción pendiente), la cadena se
    detiene: la respuesta del usuario manda.
 """
 
@@ -66,6 +71,7 @@ VERBOS_ORDEN = frozenset("""
     minimiza maximiza cambia enfoca ejecuta corre inicia lanza
     traduce calcula convierte mira revisa checa lee limpia optimiza
     escribe teclea haz salta siguiente modo qué cuál cuánto cuántos cuántas
+    cómo dónde
 """.split())
 
 # Lo que sigue a estos verbos es texto libre hasta el final: no se divide
@@ -84,7 +90,18 @@ _VERBOS_HEREDABLES = frozenset({"abre", "abrir", "lanza", "inicia", "cierra", "c
 # Intenciones "comodín": si la parte siguiente solo coincide con estas, se
 # intenta la versión con contexto de app (más específica).
 # apps.abrir entra porque su trigger "pon " captura "pon <canción>".
-_INTENTS_GENERICOS = frozenset({"files.buscar", "apps.abrir"})
+_INTENTS_GENERICOS = frozenset({"files.buscar", "apps.abrir",
+                                "musica.reproducir_cancion"})
+
+# Tras abrir una app de música, estas órdenes sueltas son para ella. Fuera de
+# ese contexto "pausa"/"para" pausan a Lia (control.pausa).
+_CONTEXTOS_MUSICA = frozenset({"spotify", "youtube"})
+_ORDENES_MUSICA = {
+    **dict.fromkeys(("pausa", "pausala", "páusala", "para", "párala", "parala",
+                     "detente", "detenla", "deténla"), "pausa la música"),
+    **dict.fromkeys(("sigue", "síguele", "siguele", "continúa", "continua",
+                     "reanuda", "reanúdala", "reanudala", "play"), "reanuda la música"),
+}
 
 
 @dataclass(frozen=True)
@@ -137,7 +154,7 @@ _ESPERA_APP_EXTRA = 1.0   # s de margen para que la app termine de cargar
 @dataclass
 class Paso:
     texto: str
-    match: IntentMatch
+    match: Optional[IntentMatch]       # None: resto que no se entendió (se avisa)
     esperar_app: Optional[str] = None  # nombre a buscar en títulos de ventana
 
 
@@ -172,16 +189,25 @@ class CompoundPlanner:
         # Verbo del segmento en curso; en uno heredado ("discord" en "abre
         # spotify, discord y whatsapp") sigue valiendo el de antes ("abre").
         verbo_vigente = ""
+        ctx_nombre: Optional[str] = None
         for i, m in enumerate(separadores):
             if not texto[inicio:m.start()].strip():
                 continue
             if _primera_palabra(self._limpio(texto, (inicio, m.start()))) in _VERBOS_LITERALES:
                 break
             if not hereda:
-                verbo_vigente = _primera_palabra(self._limpio(texto, (inicio, m.start())))
+                previo = self._limpio(texto, (inicio, m.start()))
+                verbo_vigente = _primera_palabra(previo)
+                nuevo_ctx, app = self._contexto_de(previo)
+                if app is not None:
+                    ctx_nombre = nuevo_ctx
             resto = self._normalize(texto[m.end():])
             fin_sig = separadores[i + 1].start() if i + 1 < len(separadores) else len(texto)
-            if _primera_palabra(resto) in VERBOS_ORDEN:
+            # "para" y "sigue" no son verbos de orden (serían cortes falsos en
+            # "anota pan y para la cena"): solo cuentan enteras y con música.
+            if (_primera_palabra(resto) in VERBOS_ORDEN
+                    or (ctx_nombre in _CONTEXTOS_MUSICA
+                        and self._limpio(texto, (m.end(), fin_sig)) in _ORDENES_MUSICA)):
                 spans.append((inicio, m.start(), hereda))
                 inicio, hereda = m.end(), False
             elif (verbo_vigente in _VERBOS_HEREDABLES
@@ -209,6 +235,9 @@ class CompoundPlanner:
                           ctx_nombre: Optional[str]) -> tuple[str, Optional[IntentMatch]]:
         if ctx_nombre is None:
             return texto, match
+        if ctx_nombre in _CONTEXTOS_MUSICA and texto in _ORDENES_MUSICA:
+            orden = _ORDENES_MUSICA[texto]
+            return orden, self._match(orden)
         c = _CONTEXTOS[ctx_nombre]
         if _primera_palabra(texto) not in c.verbos or c.sufijo.strip() in texto:
             return texto, match
@@ -218,6 +247,36 @@ class CompoundPlanner:
         m2 = self._match(reescrito)
         return (reescrito, m2) if m2 is not None else (texto, match)
 
+    # ── 7. Resto desconocido ──────────────────────────────────────────────
+    def _separar_resto(self, parte: dict) -> list[dict]:
+        """
+        "abre whatsapp y manda un mensaje a ana" → [abre whatsapp, resto].
+
+        Solo si lo que va antes del separador abre una app CONOCIDA: "abre tom y
+        jerry" puede ser un archivo y se deja entero. Un resto de una palabra se
+        toma por otra app ("abre spotify y blender").
+        """
+        if parte["match"] is None or parte["match"].name != "apps.abrir":
+            return [parte]
+        texto = parte["texto"]
+        sep = _SEP_RX.search(texto)
+        if sep is None:
+            return [parte]
+        cabeza = self._normalize(texto[:sep.start()])
+        resto = self._normalize(texto[sep.end():])
+        m_cabeza = self._match(cabeza)
+        # Nombre sin verbo ni artículo. Vale si por sí solo ya es un comando:
+        # "vs code" o "youtube" tienen el suyo, no son apps.abrir_por_nombre.
+        app = re.sub(r"^\S+\s+(?:(?:el|la|un|una|mi)\s+)?", "", cabeza)
+        if not resto or m_cabeza is None or self._match(self._normalize(app)) is None:
+            return [parte]
+        m_resto = None
+        if len(resto.split()) == 1:
+            resto = f"{_primera_palabra(cabeza)} {resto}"
+            m_resto = self._match(resto)
+        return [dict(parte, texto=cabeza, match=m_cabeza),
+                dict(parte, texto=resto, match=m_resto, ctx_antes=None)]
+
     # ── API ───────────────────────────────────────────────────────────────
     def plan(self, texto: str) -> Optional[list[Paso]]:
         completo = self._match(texto)
@@ -225,8 +284,6 @@ class CompoundPlanner:
             return None
 
         spans = self._segmentar(texto)
-        if len(spans) < 2:
-            return None
 
         # Una sola pasada: cada parte se interpreta con el contexto de app que
         # dejó la anterior ("abre spotify" → "reproduce X" = "… en spotify").
@@ -252,12 +309,18 @@ class CompoundPlanner:
             if app is not None:
                 ctx_nombre = nuevo_ctx  # abrir otra app cambia (o borra) el contexto
 
-        if len(partes) < 2 or any(p["match"] is None for p in partes):
-            return None  # no es compuesto, o una parte es irreconocible: no adivinar
+        if any(p["match"] is None for p in partes):
+            return None  # una parte es irreconocible: no adivinar
+        partes = [q for p in partes for q in self._separar_resto(p)]
+        if len(partes) < 2:
+            return None  # no es compuesto
 
         pasos: list[Paso] = []
         for p in partes:
             seg, m, ctx_antes = p["texto"], p["match"], p["ctx_antes"]
+            if m is None:
+                pasos.append(Paso(seg, None))
+                continue
             # ¿El paso anterior era un "abre X" que este paso ya cubre?
             if (pasos and ctx_antes is not None
                     and m.name in _CONTEXTOS[ctx_antes].absorbe
@@ -266,9 +329,10 @@ class CompoundPlanner:
                 pasos.pop()
             elif pasos and pasos[-1].esperar_app is None:
                 _, app_prev = self._contexto_de(pasos[-1].texto)
-                if app_prev and pasos[-1].match.name.startswith("apps."):
+                if app_prev and pasos[-1].match and pasos[-1].match.name.startswith("apps."):
                     pasos[-1].esperar_app = app_prev
-            if m.name == "dictado.escribir" and pasos and pasos[-1].match.name == "apps.abrir":
+            if m.name == "dictado.escribir" and pasos and pasos[-1].match \
+                    and pasos[-1].match.name == "apps.abrir":
                 # "abre X y escribe Y": el texto solo se teclea si X está al frente.
                 app = re.sub(r"^(?:el|la|un|una|mi)\s+", "", pasos[-1].match.slot("resto", ""))
                 app = _TITULO_VENTANA.get(app, app)

@@ -18,7 +18,7 @@ from core.event_bus import EventBus  # noqa: E402
 from core.normalizer import normalize  # noqa: E402
 from core.router import IntentRouter  # noqa: E402
 from core.skill import SkillRegistry  # noqa: E402
-from plugins.musica.spotify import _limpiar_query  # noqa: E402
+from plugins.musica.spotify import _consulta_spotify, _limpiar_query  # noqa: E402
 from skills.internet import _consulta_youtube  # noqa: E402
 
 ctx = AssistantContext(EventBus(), config=None, persona=None, memory=None)
@@ -76,7 +76,40 @@ CASOS = [
     ("cierra chrome y discord",
      [("apps.cerrar_app", "cierra chrome", None), ("apps.cerrar_app", "cierra discord", None)]),
     ("qué hora es y cómo está el clima",
-     None),  # "cómo" no es verbo de orden → se evalúa como una sola frase
+     [("prod.hora", None, None), ("internet.clima", None, None)]),
+    ("dime la hora y cómo está el clima",
+     [("prod.hora", None, None), ("internet.clima", None, None)]),
+    # "pausa"/"para"/"sigue" tras una app de música: para la música, no para Lia
+    ("abre spotify y pausa",
+     [("apps.abrir", None, "spotify"), ("musica.pausar", "pausa la música", None)]),
+    ("abre spotify y para",
+     [("apps.abrir", None, "spotify"), ("musica.pausar", None, None)]),
+    ("abre youtube y pausa",
+     [("apps.abrir", None, "youtube"), ("musica.pausar", None, None)]),
+    ("abre spotify y sigue",
+     [("apps.abrir", None, "spotify"), ("musica.reproducir", "reanuda la música", None)]),
+    ("abre spotify, sube el volumen y para",
+     [("apps.abrir", None, "spotify"), ("musica.subir_volumen", None, None),
+      ("musica.pausar", None, None)]),
+    ("abre discord y pausa",
+     [("apps.abrir", None, "discord"), ("control.pausa", None, None)]),
+    ("anota comprar pan y para la cena", None),
+    # La segunda parte no es un comando: abre la app y avisa
+    ("abre whatsapp y manda un mensaje a ana",
+     [("apps.abrir", "abre whatsapp", None), (None, "manda un mensaje a ana", None)]),
+    ("abre whatsapp y manda un mensaje a ana y sube el volumen",
+     [("apps.abrir", "abre whatsapp", None), (None, None, None),
+      ("musica.subir_volumen", None, None)]),
+    ("abre spotify y blender",
+     [("apps.abrir", "abre spotify", "spotify"), ("apps.abrir", "abre blender", None)]),
+    ("abre el vs code y haz magia negra",
+     [("apps.abrir", None, None), (None, "haz magia negra", None)]),
+    ("abre tom y jerry", None),   # "tom" no es una app conocida
+    # "reproduce X" ya va a Spotify solo, pero el contexto de YouTube manda
+    ("abre youtube y reproduce lofi",
+     [("internet.youtube", "reproduce lofi en youtube", None)]),
+    ("modo estudio y reproduce lofi",
+     [("system.modo_estudio", None, None), ("musica.reproducir_cancion", None, None)]),
     # NO deben dividirse
     ("busca tom y jerry", None),
     ("pon bad bunny y feid en spotify", None),
@@ -95,7 +128,7 @@ for frase, esperado in CASOS:
     if plan is None:
         check(False, f"'{frase}' → esperaba {[e[0] for e in esperado]}, obtuvo None")
         continue
-    obtenido = [(p.match.name, p.texto, p.esperar_app) for p in plan]
+    obtenido = [(p.match and p.match.name, p.texto, p.esperar_app) for p in plan]
     ok = len(obtenido) == len(esperado) and all(
         o[0] == e[0] and (e[1] is None or o[1] == e[1]) and o[2] == e[2]
         for o, e in zip(obtenido, esperado))
@@ -122,8 +155,22 @@ for entrada, salida in [
     ("bohemian rhapsody canción", "bohemian rhapsody"),
     ("la rola de la bachata", "la bachata"),
     ("queen", "queen"),
+    ("la canción de 505", "505"),
+    ("la de 505", "505"),
+    ("algo de the strokes", "the strokes"),
+    ("canciones de the strokes", "the strokes"),
+    ("la playlist de lofi", "lofi"),
+    ("canción del mariachi", "canción del mariachi"),
+    ("música ligera", "música ligera"),
 ]:
     check(_limpiar_query(entrada) == salida, f"spotify: '{entrada}' → '{_limpiar_query(entrada)}'")
+for entrada, salida in [
+    ("reptilia de the strokes", ("reptilia the strokes", "reptilia de the strokes")),
+    ("la canción de 505 de arctic monkeys", ("505 arctic monkeys", "505 de arctic monkeys")),
+    ("hijo de la luna", ("hijo de la luna", "hijo de la luna")),
+    ("hijo de la luna de mecano", ("hijo de la luna mecano", "hijo de la luna de mecano")),
+]:
+    check(_consulta_spotify(entrada) == salida, f"spotify: '{entrada}' → {_consulta_spotify(entrada)}")
 for entrada, salida in [
     ("pon lofi en youtube", "lofi"),
     ("busca en youtube tutoriales de python", "tutoriales de python"),
@@ -131,6 +178,39 @@ for entrada, salida in [
     ("busca tutoriales de python en youtube", "tutoriales de python"),
 ]:
     check(_consulta_youtube(entrada) == salida, f"youtube: '{entrada}' → '{_consulta_youtube(entrada)}'")
+
+print("── 'pon X' sin decir Spotify ──")
+import plugins.musica.spotify as SP  # noqa: E402
+
+puestas, abiertas = [], []
+SP.poner_en_spotify = lambda c, texto: puestas.append(texto)
+
+
+class _Sistema:
+    """Solo existe la app 'calculadora'."""
+    WEB_MAP = {}
+
+    def open_application(self, nombre, al_no_encontrar=None):
+        if nombre == "calculadora":
+            abiertas.append(nombre)
+        else:
+            al_no_encontrar(nombre)
+
+
+import skills.apps as APPS  # noqa: E402
+ctx.attach_service("sistema", _Sistema())
+APPS._proyecto_o_archivo = lambda c, n: abiertas.append(f"archivo {n}") or True
+for frase, cancion, app in [
+    ("pon 505 de arctic monkeys", ["505 de arctic monkeys"], []),
+    ("ponme la de 505", ["la de 505"], []),
+    ("quiero escuchar hijo de la luna", ["hijo de la luna"], []),
+    ("pon la calculadora", [], ["calculadora"]),
+    ("abre 505 de arctic monkeys", [], ["archivo 505 de arctic monkeys"]),
+    ("pon el modo avión", [], ["archivo modo avión"]),
+]:
+    puestas.clear(), abiertas.clear()
+    router.handle_text(frase)
+    check(puestas == cancion and abiertas == app, f"'{frase}' → canción {puestas}, app {abiertas}")
 
 print(f"\nFallos: {fallos}")
 sys.exit(1 if fallos else 0)

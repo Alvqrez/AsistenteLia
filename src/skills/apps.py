@@ -36,6 +36,8 @@ _RE_NOISE_PREFIX = re.compile(
     r'(.+)$',
     re.IGNORECASE,
 )
+# "pon X" / "ponme X". "pon el modo avión" no es una canción.
+_RE_PON_CANCION = re.compile(r"^pon(?:me)?\s+(?!(?:el\s+)?modo\b)(?P<query>.+)$")
 _RE_ARTICLE = re.compile(r'^(?:el|la|los|las|un|una)\s+(.+)$', re.IGNORECASE)
 
 
@@ -90,7 +92,20 @@ def _abrir(ctx, match):
         ctx.registrar_actividad(f"Abrió web {app}")
         return
 
+    cancion = _RE_PON_CANCION.match(match.text)
+    if cancion:
+        # "pon 505 de arctic monkeys": si no es una app, es una canción.
+        ctx.sistema.open_application(
+            app, al_no_encontrar=lambda _: _cancion_en_spotify(ctx, cancion["query"]))
+        return
+
     ctx.sistema.open_application(app, al_no_encontrar=lambda n: _proyecto_o_archivo(ctx, n))
+
+
+def _cancion_en_spotify(ctx, texto: str) -> bool:
+    from plugins.musica.spotify import poner_en_spotify
+    poner_en_spotify(ctx, texto)
+    return True
 
 
 def _proyecto_o_archivo(ctx, nombre: str) -> bool:

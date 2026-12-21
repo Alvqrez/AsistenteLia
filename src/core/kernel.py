@@ -61,7 +61,9 @@ from services.webhook_server import WebhookServer
 from services.desktop.base import NullDesktopService
 from services.desktop.windows import WindowsDesktopService
 from services.memory_store import MemoryStore
+from services.monitor import Monitor
 from services.scheduler import PersistentScheduler
+from services.sistema_win import no_molestar_activo
 from services.stt_google import GoogleSTT
 from paths import DATA_DIR, ROOT_DIR
 
@@ -215,6 +217,13 @@ class LiaKernel:
             print(f"   [!] Validacion de comandos: {len(problemas)} advertencia(s) "
                   "(detalle en data/lia.log)")
 
+        # ── Avisos automáticos (descargas, disco, "avísame cuando termine") ──
+        self.monitor = Monitor(self.config, hablar=self.ctx.say,
+                               en_silencio=self._en_silencio,
+                               shutdown_flag=self._shutdown_flag)
+        self.ctx.attach_service("monitor", self.monitor)
+        self.monitor.start()
+
         # ── Servidor webhook (integración con sistemas externos) ──────────
         _webhook_port = int(self.config.get("webhook_port", 7845))
         self.webhook = WebhookServer(self, port=_webhook_port)
@@ -357,6 +366,12 @@ class LiaKernel:
         except Exception:
             pass
         self.ctx.registrar_actividad(f"Recordatorio disparado: {msg}")
+
+    def _en_silencio(self) -> bool:
+        """True si un aviso no pedido debe esperar: Lia en pausa, modo enfoque,
+        No molestar de Windows, o a media pregunta o dictado."""
+        return (not self.active() or self.focus.activo
+                or self.ctx.has_pending() or no_molestar_activo())
 
     # ── API pública usada por skills y webhook ─────────────────────────────
     def handle_text(self, raw: str) -> bool:

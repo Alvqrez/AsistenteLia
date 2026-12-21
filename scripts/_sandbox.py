@@ -33,6 +33,7 @@ with open(os.path.join(DATA_DIR, "lia_config.json"), "w", encoding="utf-8") as f
     json.dump({
         "notas_dir": NOTAS_DIR,
         "pendientes_path": os.path.join(NOTAS_DIR, "Pendientes.md"),
+        "monitor_activo": False,  # no mirar la carpeta Descargas real
     }, f, ensure_ascii=False, indent=2)
 
 if "paths" in sys.modules:  # pragma: no cover - uso incorrecto

@@ -128,6 +128,9 @@ class IntentRouter:
             if self._cortes != cortes:
                 logger.info("Compuesto cancelado por 'aborta' antes de '%s'.", paso.texto)
                 break
+            if paso.match is None:
+                self._avisar_no_entendido(ctx, paso.texto)
+                continue
             paso.match.original = original
             self._dispatch(ctx, paso.match)
             ultimo = i == len(pasos) - 1
@@ -141,6 +144,15 @@ class IntentRouter:
             if paso.esperar_app:
                 esperar_ventana(ctx, paso.esperar_app,
                                 cancelado=lambda: self._cortes != cortes)
+
+    @staticmethod
+    def _avisar_no_entendido(ctx, texto: str) -> None:
+        """La app se abrió, pero el resto de la frase no es un comando."""
+        try:
+            ctx.service("unrecognized").record(texto)  # "qué no entendiste"
+        except Exception as ex:
+            logger.debug("No se pudo registrar '%s': %s", texto, ex)
+        ctx.say(f"Lo otro no lo sé hacer: {texto}.")
 
     # ── Despacho ───────────────────────────────────────────────────────────
     def handle_text(self, raw: str) -> bool:

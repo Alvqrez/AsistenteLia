@@ -22,7 +22,7 @@ import time
 import urllib.parse
 
 from core.intent import IntentSpec
-from core.matchers import any_of, contains_any, equals_any, regex
+from core.matchers import any_of, contains_any, equals_any, regex, without
 from core.skill import Skill
 
 logger = logging.getLogger("lia.plugin.spotify")
@@ -173,8 +173,17 @@ def _hwnd_spotify() -> int | None:
 
 
 _RE_MULETILLA_INICIO = re.compile(
-    r"^(?:la\s+|el\s+|una\s+|un\s+)?"
-    r"(?:canci[oó]n|rola|tema|m[uú]sica|pista)\s+(?:de\s+|que\s+se\s+llama\s+|llamada\s+)?"
+    r"^(?:"
+    # "la canción (de) X", "el tema X" — pero no "canción del mariachi".
+    r"(?:la\s+|el\s+|una\s+|un\s+)?(?:canci[oó]n|rola|tema|pista)\s+(?!del\s)"
+    r"(?:de\s+|que\s+se\s+llama\s+|llamada\s+)?"
+    # "canciones de X", "la playlist de X", "algo de X", "la de X": con "de"
+    # obligatorio, para no comerse "música ligera".
+    r"|(?:(?:la|las|el|los|una|unas|un|unos|mi)\s+)?"
+    r"(?:canciones|rolas|temas|m[uú]sica|playlist|lista(?:\s+de\s+reproducci[oó]n)?|"
+    r"disco|[aá]lbum)\s+de\s+"
+    r"|(?:algo|un\s+poco|la|las|una|unas)\s+de\s+"
+    r")"
 )
 _RE_MULETILLA_FIN = re.compile(r"\s+(?:canci[oó]n|rola|tema)$")
 
@@ -184,6 +193,22 @@ def _limpiar_query(query: str) -> str:
     q = _RE_MULETILLA_INICIO.sub("", query.strip())
     q = _RE_MULETILLA_FIN.sub("", q)
     return q.strip(" ,.") or query.strip()
+
+
+# " de " entre canción y artista. Con artículo o posesivo detrás casi siempre es
+# parte del título ("hijo de la luna", "amor de mis amores"): no se separa.
+_RE_DE_ARTISTA = re.compile(
+    r"^(?P<cancion>.+)\s+de\s+(?!(?:la|el|lo|las|los|un|una|mi|mis|tu|tus|su|sus)\s)(?P<artista>.+)$")
+
+
+def _consulta_spotify(texto: str) -> tuple[str, str]:
+    """
+    (lo que se busca, lo que Lia dice). Spotify busca mejor "reptilia the
+    strokes" que "reptilia de the strokes"; al hablar, el "de" se conserva.
+    """
+    dicho = _limpiar_query(texto)
+    m = _RE_DE_ARTISTA.match(dicho)
+    return (f"{m['cancion']} {m['artista']}" if m else dicho), dicho
 
 
 def _abrir_busqueda_spotify(query: str) -> None:
@@ -218,37 +243,33 @@ def _intentar_reproducir_primero() -> None:
 
 
 def _buscar_spotify(ctx, m):
-    query = _limpiar_query(m.slot("query", ""))
+    query, dicho = _consulta_spotify(m.slot("query", ""))
     if not query:
         ctx.say("¿Qué quieres buscar en Spotify?")
         return
     _abrir_busqueda_spotify(query)
-    ctx.say(f"Buscando {query} en Spotify.")
+    ctx.say(f"Buscando {dicho} en Spotify.")
     ctx.registrar_actividad(f"Búsqueda en Spotify: {query}")
 
 
 def _poner_spotify(ctx, m):
-    query = _limpiar_query(m.slot("query", ""))
+    poner_en_spotify(ctx, m.slot("query", ""))
+
+
+def poner_en_spotify(ctx, texto: str) -> None:
+    query, dicho = _consulta_spotify(texto)
     if not query:
         ctx.say("¿Qué canción quieres poner en Spotify?")
         return
     _abrir_busqueda_spotify(query)
-    ctx.say(f"Buscando {query} en Spotify.")
+    ctx.say(f"Buscando {dicho} en Spotify.")
     threading.Thread(target=_intentar_reproducir_primero, daemon=True).start()
     ctx.registrar_actividad(f"Poner en Spotify: {query}")
 
 
 def _poner_cancion_artista_spotify(ctx, m):
-    cancion = _limpiar_query(m.slot("cancion", ""))
-    artista = m.slot("artista", "").strip()
-    if not cancion:
-        ctx.say("¿Qué canción quieres poner en Spotify?")
-        return
-    query = f"{cancion} {artista}".strip()
-    _abrir_busqueda_spotify(query)
-    ctx.say(f"Buscando {cancion} de {artista} en Spotify.")
-    threading.Thread(target=_intentar_reproducir_primero, daemon=True).start()
-    ctx.registrar_actividad(f"Poner en Spotify: {query}")
+    # Se vuelve a unir: "la canción de 505" llega partida como "la canción" + "505".
+    poner_en_spotify(ctx, f"{m.slot('cancion', '')} de {m.slot('artista', '')}")
 
 
 class SpotifySkill(Skill):
@@ -405,5 +426,17 @@ class SpotifySkill(Skill):
                 description="Dice qué canción está sonando en Spotify y quién la canta",
                 aliases=("qué canción está sonando", "quién canta"),
                 examples=("qué canción está sonando", "quién canta esta canción"),
+            ),
+            # "reproduce X" sin decir dónde → Spotify. Va al final (99, tras las
+            # órdenes de arriba) y cede lo que nombra otro sitio.
+            IntentSpec(
+                name="musica.reproducir_cancion", priority=99,
+                matcher=without(
+                    regex(r"^reproduce\s+(?P<query>.+)$"),
+                    (" en youtube", "youtube ", " en spotify")),
+                handler=_poner_spotify,
+                description="Busca en Spotify y reproduce, sin tener que decir 'en Spotify'",
+                aliases=("reproduce bohemian rhapsody de queen",),
+                examples=("reproduce bohemian rhapsody de queen", "reproduce 505"),
             ),
         ]

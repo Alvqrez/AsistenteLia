@@ -267,6 +267,9 @@ CASOS = [
     ("ponme reggaeton en spotify", "musica.spotify_poner"),
     ("pon bohemian rhapsody de queen en spotify", "musica.spotify_cancion_artista"),
     ("reproduce flowers de miley cyrus en spotify", "musica.spotify_cancion_artista"),
+    ("reproduce bohemian rhapsody de queen", "musica.reproducir_cancion"),
+    ("reproduce lofi en youtube", "internet.youtube"),
+    ("reproduce la siguiente canción", "musica.siguiente"),
 ]
 
 fallos = 0

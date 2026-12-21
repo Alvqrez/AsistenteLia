@@ -28,6 +28,14 @@ src/
 - Git, creación de proyectos, apertura de carpetas/proyectos
 - Clima, búsquedas, sistema, rutina mañanera, metas/hábitos/proyectos
 - Comandos dobles: "abre spotify y reproduce X", "abre google y busca Y"
+  - Tras abrir Spotify o YouTube, "pausa", "para" y "sigue" son para la música, no para Lia
+  - Si no entiende la segunda parte, abre la app y te dice qué parte no sabe hacer
+- "reproduce X" va a Spotify sin tener que decir "en Spotify"; "pon X" también, si no hay una app con ese nombre
+- **Avisos sin preguntar**: descarga terminada y disco con menos de 15 GB libres (una vez al día)
+  - "avísame cuando termine" espera al último comando de la terminal; "avísame cuando termine flutter", a ese programa
+  - "qué avisos tienes", "ya no me avises", "apaga los avisos", "activa los avisos"
+  - En pausa, en modo enfoque o con No molestar, los guarda y los dice después
+  - Desde un script: `curl -X POST http://127.0.0.1:7845/aviso -d '{"text":"terminó el build"}'`
 - Voz neural con streaming (Edge, Dalia es-MX) y respaldo offline (Piper)
 - Sin interfaz gráfica: icono ligero en la bandeja (Pausar / Silenciar / Iniciar con Windows / Salir)
 
@@ -110,6 +118,7 @@ python scripts/smoke_kernel.py     # construye el kernel completo (audio simulad
 python scripts/smoke_compuestos.py # comandos dobles ("abre X y pon Y")
 python scripts/smoke_registry.py   # catálogo de comandos sin conflictos
 python scripts/smoke_alarmas.py    # alarmas y recordatorios con frases naturales
+python scripts/smoke_monitor.py    # avisos: descargas, disco, "avísame cuando termine"
 python scripts/smoke_seguridad.py  # confirmaciones, webhook, apagado con hora, sin internet
 python scripts/smoke_dictado.py    # dictado y portapapeles (simulados)
 python scripts/smoke_pipeline.py   # escucha/reconocimiento/comandos en paralelo, caché de voz

@@ -34,6 +34,8 @@ _DEFAULTS: dict = {
     "sequence_gap": 0.90,               # silencio para cerrar secuencia
 
     # Comportamiento
+    "monitor_activo": True,             # avisos: descarga terminada, disco casi lleno
+    "monitor_disco_gb": 15,             # avisa con menos GB libres que esto
     "briefing_automatico": False,       # True: hora/clima/pendientes al arrancar (1 vez/día)
     "idioma_reconocimiento": "es-MX",
     "pendientes_limite": 5,             # máximo de pendientes que lee Lia
