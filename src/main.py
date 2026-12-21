@@ -2,12 +2,13 @@
 #
 # Arranca el LiaKernel (EventBus + IntentRouter + CommandRegistry + Skills/
 # Plugins auto-descubiertos) y un icono ligero en la bandeja de Windows
-# (pystray) para Pausar / Silenciar / Iniciar con Windows / Salir.
+# (pystray) para Pausar / Silenciar / Iniciar con Windows / Reiniciar / Salir.
 #
 # La GUI PySide6 + React se eliminó (decisión del usuario, 2026-11): Lia se
 # controla por voz; el icono solo da presencia y una salida sin voz.
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -35,6 +36,11 @@ logger = logging.getLogger("lia.main")
 _MUTEX_NOMBRE = "Local\\LiaAsistenteVirtual"
 _ERROR_ALREADY_EXISTS = 183
 
+# La Lia nueva de "Reiniciar" recibe este argumento: espera a que la anterior
+# suelte el mutex (y con él el micrófono y el puerto) en vez de cerrarse.
+_ARG_REINICIO = "--reinicio"
+_ESPERA_REINICIO_S = 20.0
+
 
 def setup_logging():
     """Consola (si existe) + archivo rotatorio en data/lia.log."""
@@ -58,16 +64,33 @@ def setup_logging():
         logging.getLogger("lia").warning("No se pudo crear el log de archivo: %s", ex)
 
 
-def _adquirir_instancia_unica():
-    """Devuelve el handle del mutex, o None si ya hay otra Lia corriendo."""
+def _adquirir_instancia_unica(esperar_s: float = 0.0):
+    """Handle del mutex, o None si tras `esperar_s` sigue habiendo otra Lia."""
     if sys.platform != "win32":
         return True
     import ctypes
     kernel32 = ctypes.windll.kernel32
-    handle = kernel32.CreateMutexW(None, False, _MUTEX_NOMBRE)
-    if kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
-        return None
-    return handle  # se mantiene vivo mientras corre el proceso
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    fin = time.monotonic() + esperar_s
+    while True:
+        handle = kernel32.CreateMutexW(None, False, _MUTEX_NOMBRE)
+        if kernel32.GetLastError() != _ERROR_ALREADY_EXISTS:
+            return handle  # se mantiene vivo mientras corre el proceso
+        kernel32.CloseHandle(handle)  # si no, el mutex nunca quedaría libre
+        if time.monotonic() >= fin:
+            return None
+        time.sleep(0.2)
+
+
+def _abrir_otra_lia() -> None:
+    """Lanza una Lia nueva, independiente de este proceso."""
+    ruta = os.path.abspath(sys.argv[0])
+    flags = 0
+    if sys.platform == "win32" and sys.stderr is None:  # pythonw: sin consola
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([sys.executable, ruta, _ARG_REINICIO],
+                     cwd=os.getcwd(), creationflags=flags)
 
 
 def _esperar_fin_de_voz(lia, limite: float = 6.0) -> None:
@@ -88,7 +111,8 @@ def _esperar_fin_de_voz(lia, limite: float = 6.0) -> None:
 def main():
     setup_logging()
 
-    mutex = _adquirir_instancia_unica()
+    mutex = _adquirir_instancia_unica(
+        _ESPERA_REINICIO_S if _ARG_REINICIO in sys.argv else 0.0)
     if mutex is None:
         logger.info("Lia ya está corriendo; esta instancia se cierra.")
         return
@@ -122,6 +146,14 @@ def main():
         if tray is not None:
             tray.stop()
         logger.info("Lia detenida.")
+
+    if lia.reiniciar_al_salir:
+        logger.info("Reiniciando Lia...")
+        _abrir_otra_lia()
+        logging.shutdown()
+        # Salida inmediata: un hilo rezagado retendría el mutex y la nueva Lia
+        # se cansaría de esperar. Todo lo persistente ya está en disco.
+        os._exit(0)
 
 
 if __name__ == "__main__":

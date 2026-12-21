@@ -3,7 +3,7 @@
 tray.py — Icono ligero de Lia en la bandeja de Windows (reemplaza la GUI).
 
 Menú: estado · Pausar/Reanudar · Silenciar voz · Ver comandos ·
-      Iniciar con Windows (casilla) · Salir.
+      Iniciar con Windows (casilla) · Reiniciar · Salir.
 
 Usa pystray (~10 MB de RAM) en lugar de PySide6 + QWebEngine (~200 MB).
 Se entera del estado por el EventBus (Event.STATUS), igual que antes la GUI:
@@ -56,6 +56,7 @@ class LiaTray:
             Item("Iniciar con Windows", self._toggle_inicio,
                  checked=lambda _: startup.esta_activo()),
             Menu.SEPARATOR,
+            Item("Reiniciar", self._reiniciar),
             Item("Salir", self._salir),
         )
         self._icon = pystray.Icon("Lia", self._iconos["activa"], "Lia — activa", menu)
@@ -98,6 +99,9 @@ class LiaTray:
     def _toggle_inicio(self, *_):
         startup.alternar()
         self._icon.update_menu()
+
+    def _reiniciar(self, *_):
+        self._kernel.request_restart()
 
     def _salir(self, *_):
         self._kernel.request_shutdown()

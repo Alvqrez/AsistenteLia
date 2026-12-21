@@ -9,6 +9,7 @@ miniaudio>=1.59        # decodifica el MP3 de Edge mientras llega (streaming)
 piper-tts>=1.8.0       # voz offline (modelo: python scripts/descargar_voz.py)
 pyttsx3>=2.90          # último respaldo: voz de Windows
 pygame>=2.5.0          # reproductor de respaldo si sounddevice falla
+comtypes>=1.4          # botón de reproducir de Spotify (UI Automation)
 pycaw>=20240210        # volumen/silencio exactos del sistema
 monitorcontrol>=3.1    # brillo de monitores externos (DDC/CI)
 pystray>=0.19          # icono de la bandeja (Pausar / Salir / Iniciar con Windows)

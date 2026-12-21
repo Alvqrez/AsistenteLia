@@ -37,7 +37,7 @@ src/
   - En pausa, en modo enfoque o con No molestar, los guarda y los dice después
   - Desde un script: `curl -X POST http://127.0.0.1:7845/aviso -d '{"text":"terminó el build"}'`
 - Voz neural con streaming (Edge, Dalia es-MX) y respaldo offline (Piper)
-- Sin interfaz gráfica: icono ligero en la bandeja (Pausar / Silenciar / Iniciar con Windows / Salir)
+- Sin interfaz gráfica: icono ligero en la bandeja (Pausar / Silenciar / Iniciar con Windows / Reiniciar / Salir)
 
 ## Ejecutar
 ```bash
@@ -119,6 +119,8 @@ python scripts/smoke_compuestos.py # comandos dobles ("abre X y pon Y")
 python scripts/smoke_registry.py   # catálogo de comandos sin conflictos
 python scripts/smoke_alarmas.py    # alarmas y recordatorios con frases naturales
 python scripts/smoke_monitor.py    # avisos: descargas, disco, "avísame cuando termine"
+python scripts/smoke_reinicio.py   # "Reiniciar" del icono: sale una Lia y entra otra
+python scripts/smoke_spotify.py    # play al primer resultado (simulado; --real lo prueba con tu Spotify)
 python scripts/smoke_seguridad.py  # confirmaciones, webhook, apagado con hora, sin internet
 python scripts/smoke_dictado.py    # dictado y portapapeles (simulados)
 python scripts/smoke_pipeline.py   # escucha/reconocimiento/comandos en paralelo, caché de voz

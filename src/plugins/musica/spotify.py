@@ -18,7 +18,6 @@ import logging
 import os
 import re
 import threading
-import time
 import urllib.parse
 
 from core.intent import IntentSpec
@@ -37,8 +36,6 @@ _VK_MEDIA_PLAY_PAUSE = 0xB3
 _VK_MEDIA_NEXT = 0xB0
 _VK_MEDIA_PREV = 0xB1
 _KEYEVENTF_KEYUP = 0x0002
-_VK_TAB = 0x09
-_VK_RETURN = 0x0D
 
 
 def _tecla(vk: int, veces: int = 1) -> None:
@@ -185,7 +182,8 @@ _RE_MULETILLA_INICIO = re.compile(
     r"|(?:algo|un\s+poco|la|las|una|unas)\s+de\s+"
     r")"
 )
-_RE_MULETILLA_FIN = re.compile(r"\s+(?:canci[oó]n|rola|tema)$")
+# "en" suelto: a "pon reptilia en Spotify" a veces le falta la última palabra.
+_RE_MULETILLA_FIN = re.compile(r"\s+(?:canci[oó]n|rola|tema|en)$")
 
 
 def _limpiar_query(query: str) -> str:
@@ -216,30 +214,48 @@ def _abrir_busqueda_spotify(query: str) -> None:
     os.startfile(f"spotify:search:{encoded}")
 
 
-def _intentar_reproducir_primero() -> None:
-    """Espera a que Spotify cargue los resultados e intenta reproducir el primero."""
-    # Si Spotify estaba cerrado tarda varios segundos en abrir: esperar a su
-    # ventana (máx. 12 s) en vez de un sleep fijo que no alcanzaba.
-    hwnd = None
-    fin = time.monotonic() + 12.0
-    while time.monotonic() < fin:
-        hwnd = _hwnd_spotify()
-        if hwnd:
-            break
-        time.sleep(0.3)
-    if not hwnd:
-        return
-    time.sleep(2.0)  # que termine de cargar los resultados de la búsqueda
-    user32 = ctypes.windll.user32
-    try:
-        user32.SetForegroundWindow(hwnd)
-        time.sleep(0.4)
-        # Tab navega al primer resultado de la sección Songs; Enter lo reproduce.
-        _tecla(_VK_TAB)
-        time.sleep(0.15)
-        _tecla(_VK_RETURN)
-    except Exception as ex:
-        logger.debug("No se pudo auto-reproducir en Spotify: %s", ex)
+# Sube con cada petición: si pides otra canción mientras la anterior aún carga,
+# la vieja se retira en vez de pulsar play encima de la nueva.
+_peticion = 0
+
+
+def _dar_play(ctx, query: str, dicho: str) -> None:
+    """Busca `query` y reproduce el primer resultado (en su propio hilo)."""
+    global _peticion
+    _peticion += 1
+    mia = _peticion
+
+    def _run():
+        from services import spotify_ui
+        titulo_antes = _titulo_spotify()
+
+        def _sonando() -> bool:
+            # Al sonar, el título pasa de "Spotify Premium" a "Artista - Canción".
+            titulo = _titulo_spotify() or ""
+            return " - " in titulo and titulo != titulo_antes
+
+        try:
+            pantalla = spotify_ui.PantallaSpotify(_hwnd_spotify)
+        except Exception as ex:
+            logger.error("UI Automation no disponible: %s", ex)
+            _abrir_busqueda_spotify(query)
+            ok = False
+        else:
+            try:
+                ok = spotify_ui.reproducir_primero(
+                    query, pantalla,
+                    buscar=lambda: _abrir_busqueda_spotify(query),
+                    sonando=_sonando,
+                    vigente=lambda: mia == _peticion)
+            except Exception as ex:
+                logger.error("No se pudo reproducir '%s': %s", query, ex)
+                ok = False
+            finally:
+                pantalla.cerrar()
+        if not ok:
+            ctx.say(f"Busqué {dicho}, pero no pude darle play.")
+
+    threading.Thread(target=_run, daemon=True, name="LiaSpotify").start()
 
 
 def _buscar_spotify(ctx, m):
@@ -261,9 +277,8 @@ def poner_en_spotify(ctx, texto: str) -> None:
     if not query:
         ctx.say("¿Qué canción quieres poner en Spotify?")
         return
-    _abrir_busqueda_spotify(query)
-    ctx.say(f"Buscando {dicho} en Spotify.")
-    threading.Thread(target=_intentar_reproducir_primero, daemon=True).start()
+    ctx.say(f"Poniendo {dicho} en Spotify.")
+    _dar_play(ctx, query, dicho)
     ctx.registrar_actividad(f"Poner en Spotify: {query}")
 
 

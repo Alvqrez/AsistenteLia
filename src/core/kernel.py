@@ -91,6 +91,7 @@ class LiaKernel:
         self._aviso_sin_red_ts = None    # monotonic del último aviso hablado
         self._active_lock = threading.Lock()
         self._shutdown_flag = threading.Event()
+        self.reiniciar_al_salir = False
         self._resume_event = threading.Event()
         self._resume_event.set()  # activa al inicio
         # Colas del pipeline de voz (las crea run(); sin ellas —tests— todo
@@ -405,6 +406,11 @@ class LiaKernel:
         if estaba_en_pausa:
             self.ctx.set_status("activa")
         return estaba_en_pausa
+
+    def request_restart(self) -> None:
+        """Como apagarse, pero main.py abre otra Lia al terminar."""
+        self.reiniciar_al_salir = True
+        self.request_shutdown()
 
     def request_shutdown(self) -> None:
         self._shutdown_flag.set()
